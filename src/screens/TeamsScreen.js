@@ -1,15 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
   FlatList,
+  Modal,
+  KeyboardAvoidingView,
+  Platform,
   StyleSheet,
   ScrollView,
 } from 'react-native';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useKeyboardAvoidance } from '../hooks/useKeyboardAvoidance';
 import { Avatar } from '../components/common/Avatar';
 import { EmojiPickerModal } from '../components/common/EmojiPickerModal';
 import { COLORS } from '../theme/colors';
@@ -18,8 +22,8 @@ import {
   MessageCircle,
   Smile,
   Send,
-  Layers,
   Sparkles,
+  X,
 } from 'lucide-react-native';
 
 export const TeamsScreen = () => {
@@ -33,6 +37,7 @@ export const TeamsScreen = () => {
     channelMessages,
     unreadChannelCounts,
     sendChannelPost,
+    sendChannelReply,
     theme,
     isDark,
   } = useApp();
@@ -41,13 +46,52 @@ export const TeamsScreen = () => {
   const [postContent, setPostContent] = useState('');
   const [posting, setPosting] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [activeThreadId, setActiveThreadId] = useState(null);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+
+  const threadListRef = useRef(null);
+  const {
+    insets: modalInsets,
+    isKeyboardVisible: isThreadKeyboardVisible,
+    androidBottomPadding: threadBottomPadding,
+    handleContainerLayout: handleThreadLayout,
+  } = useKeyboardAvoidance({
+    onShow: () => {
+      setTimeout(() => threadListRef.current?.scrollToEnd({ animated: true }), 50);
+    },
+  });
 
   const brandKeys = Object.keys(COLORS.brands);
   const brandChannels = channels.filter(
     (ch) => !ch.brandId || ch.brandId === currentBrand
   );
   const visibleChannels = brandChannels.length > 0 ? brandChannels : channels;
+  const topLevelPosts = channelMessages.filter((m) => !m.parentMessageId);
+  const activeThreadPost = activeThreadId
+    ? topLevelPosts.find((m) => String(m?._id || m?.id) === String(activeThreadId)) || null
+    : null;
+  const activeThreadReplies = Array.isArray(activeThreadPost?.replies)
+    ? activeThreadPost.replies
+    : [];
   const canPost = Boolean((postContent.trim() || postTitle.trim()) && currentChannel);
+
+  const handleSendReply = async () => {
+    if (!activeThreadPost || !replyText.trim() || sendingReply) return;
+    setSendingReply(true);
+    try {
+      const ok = await sendChannelReply(
+        activeThreadPost._id || activeThreadPost.id,
+        replyText.trim()
+      );
+      if (ok) {
+        setReplyText('');
+        setTimeout(() => threadListRef.current?.scrollToEnd({ animated: true }), 50);
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
 
   const handleSelectBrand = (brandKey) => {
     setCurrentBrand(brandKey);
@@ -199,7 +243,7 @@ export const TeamsScreen = () => {
 
       {/* Channel Post Feed */}
       <FlatList
-        data={channelMessages}
+        data={topLevelPosts}
         keyExtractor={(item, index) =>
           String(item?._id || item?.id || `${item?.createdAt || 'post'}-${index}`)
         }
@@ -272,12 +316,59 @@ export const TeamsScreen = () => {
                 </Text>
               ) : null}
 
+              {/* Inline Recent Thread Replies Preview */}
+              {Array.isArray(item.replies) && item.replies.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setActiveThreadId(item._id || item.id)}
+                  activeOpacity={0.8}
+                  style={[
+                    styles.repliesPreviewBox,
+                    {
+                      backgroundColor: isDark ? '#1A1C24' : '#F6F7FB',
+                      borderLeftColor: COLORS.brands[currentBrand]?.color || COLORS.primary,
+                    },
+                  ]}
+                >
+                  {item.replies.slice(-2).map((rep, rIdx) => {
+                    const repAuthor =
+                      rep.sender?.name || rep.user?.name || rep.author?.name || 'Member';
+                    return (
+                      <View
+                        key={String(rep?._id || rep?.id || rIdx)}
+                        style={styles.replyPreviewRow}
+                      >
+                        <Text
+                          numberOfLines={2}
+                          style={[styles.replyPreviewText, { color: theme.textSecondary }]}
+                        >
+                          <Text style={[styles.replyPreviewAuthor, { color: theme.text }]}>
+                            {repAuthor}:{' '}
+                          </Text>
+                          {rep.text || rep.content || rep.body || ''}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </TouchableOpacity>
+              )}
+
               {/* Post Footer Actions */}
               <View style={[styles.postFooter, { borderTopColor: theme.border }]}>
-                <TouchableOpacity style={styles.replyAction} activeOpacity={0.7}>
-                  <MessageCircle size={15} color={theme.textSecondary} />
-                  <Text style={[styles.replyActionText, { color: theme.textSecondary }]}>
-                    Reply in thread
+                <TouchableOpacity
+                  onPress={() => setActiveThreadId(item._id || item.id)}
+                  style={styles.replyAction}
+                  activeOpacity={0.7}
+                >
+                  <MessageCircle size={15} color={COLORS.primary} />
+                  <Text style={[styles.replyActionText, { color: COLORS.primary }]}>
+                    {(() => {
+                      const count = Math.max(
+                        Number(item.replyCount) || 0,
+                        Array.isArray(item.replies) ? item.replies.length : 0
+                      );
+                      if (count === 0) return 'Reply in thread';
+                      return `${count} ${count === 1 ? 'reply' : 'replies'} • Reply`;
+                    })()}
                   </Text>
                 </TouchableOpacity>
 
@@ -370,6 +461,211 @@ export const TeamsScreen = () => {
         onClose={() => setShowEmojiPicker(false)}
         onSelectEmoji={handleSelectEmoji}
       />
+
+      {/* Thread Replies Modal */}
+      <Modal
+        visible={Boolean(activeThreadPost)}
+        animationType="slide"
+        onRequestClose={() => setActiveThreadId(null)}
+      >
+        <View
+          onLayout={handleThreadLayout}
+          style={[
+            styles.threadModalContainer,
+            {
+              backgroundColor: theme.background,
+              paddingBottom: threadBottomPadding,
+            },
+          ]}
+        >
+          <KeyboardAvoidingView
+            style={styles.threadKeyboardWrap}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            enabled={Platform.OS === 'ios'}
+          >
+            {/* Thread Header */}
+            <View
+              style={[
+                styles.threadHeader,
+                {
+                  backgroundColor: theme.surface,
+                  borderBottomColor: theme.border,
+                  paddingTop: Math.max(modalInsets.top + 8, 16),
+                },
+              ]}
+            >
+              <View style={styles.threadHeaderLeft}>
+                <MessageCircle size={18} color={COLORS.primary} />
+                <Text style={[styles.threadHeaderTitle, { color: theme.text }]}>
+                  Thread in #{currentChannel?.name || 'channel'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setActiveThreadId(null);
+                  setReplyText('');
+                }}
+                style={styles.threadCloseBtn}
+              >
+                <X size={20} color={theme.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            {/* Replies List */}
+            {activeThreadPost && (
+              <FlatList
+                ref={threadListRef}
+                data={activeThreadReplies}
+                keyExtractor={(rep, index) =>
+                  String(rep?._id || rep?.id || `${rep?.createdAt || 'rep'}-${index}`)
+                }
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.threadListContent}
+                ListHeaderComponent={
+                  <View
+                    style={[
+                      styles.threadParentCard,
+                      {
+                        backgroundColor: theme.surface,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.postAuthorRow}>
+                      <Avatar
+                        name={
+                          activeThreadPost.sender?.name ||
+                          activeThreadPost.user?.name ||
+                          'Member'
+                        }
+                        size={36}
+                        fontSize={13}
+                        bgColor={COLORS.primary}
+                      />
+                      <View style={styles.authorMeta}>
+                        <Text style={[styles.authorName, { color: theme.text }]}>
+                          {activeThreadPost.sender?.name ||
+                            activeThreadPost.user?.name ||
+                            'Member'}
+                        </Text>
+                        <Text style={[styles.authorDept, { color: theme.textMuted }]}>
+                          {new Date(
+                            activeThreadPost.createdAt ||
+                            activeThreadPost.timestamp ||
+                            Date.now()
+                          ).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </Text>
+                      </View>
+                    </View>
+                    {Boolean(activeThreadPost.subject || activeThreadPost.title) && (
+                      <Text style={[styles.postTitle, { color: theme.text }]}>
+                        {activeThreadPost.subject || activeThreadPost.title}
+                      </Text>
+                    )}
+                    <Text style={[styles.postContent, { color: theme.text, marginBottom: 4 }]}>
+                      {activeThreadPost.text ||
+                        activeThreadPost.content ||
+                        activeThreadPost.body ||
+                        ''}
+                    </Text>
+                  </View>
+                }
+                renderItem={({ item: rep }) => {
+                  const repAuthor =
+                    rep.sender?.name || rep.user?.name || rep.author?.name || 'Member';
+                  const repTime = rep.createdAt || rep.timestamp || Date.now();
+                  return (
+                    <View
+                      style={[
+                        styles.threadReplyCard,
+                        {
+                          backgroundColor: theme.surface,
+                          borderColor: theme.border,
+                        },
+                      ]}
+                    >
+                      <Avatar
+                        name={repAuthor}
+                        size={30}
+                        fontSize={11}
+                        bgColor={COLORS.primaryDark}
+                      />
+                      <View style={styles.threadReplyBody}>
+                        <View style={styles.threadReplyTop}>
+                          <Text style={[styles.threadReplyAuthor, { color: theme.text }]}>
+                            {repAuthor}
+                          </Text>
+                          <Text style={[styles.threadReplyTime, { color: theme.textMuted }]}>
+                            {new Date(repTime).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </Text>
+                        </View>
+                        <Text style={[styles.threadReplyText, { color: theme.text }]}>
+                          {rep.text || rep.content || rep.body || ''}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                }}
+                ListEmptyComponent={
+                  <Text style={[styles.threadEmptyText, { color: theme.textMuted }]}>
+                    No replies yet. Be the first to reply in this thread!
+                  </Text>
+                }
+              />
+            )}
+
+            {/* Thread Reply Input */}
+            <View
+              style={[
+                styles.threadComposer,
+                {
+                  backgroundColor: theme.surface,
+                  borderTopColor: theme.border,
+                  paddingBottom: isThreadKeyboardVisible
+                    ? 10
+                    : Math.max(modalInsets.bottom, 12),
+                },
+              ]}
+            >
+              <TextInput
+                style={[
+                  styles.threadInput,
+                  { color: theme.text, backgroundColor: theme.inputBg },
+                ]}
+                placeholder="Reply in thread..."
+                placeholderTextColor={theme.textMuted}
+                value={replyText}
+                onChangeText={setReplyText}
+                multiline
+              />
+              <TouchableOpacity
+                onPress={handleSendReply}
+                disabled={!replyText.trim() || sendingReply}
+                style={[
+                  styles.composerSendBtn,
+                  {
+                    backgroundColor:
+                      replyText.trim() && !sendingReply
+                        ? COLORS.brands[currentBrand]?.color || COLORS.primary
+                        : isDark
+                          ? '#2C2D35'
+                          : '#E0E2EC',
+                  },
+                ]}
+                activeOpacity={0.8}
+              >
+                <Send size={16} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -577,5 +873,109 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  repliesPreviewBox: {
+    borderLeftWidth: 3,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginBottom: 10,
+    gap: 4,
+  },
+  replyPreviewRow: {
+    flexDirection: 'row',
+  },
+  replyPreviewText: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  replyPreviewAuthor: {
+    fontWeight: '700',
+  },
+  threadModalContainer: {
+    flex: 1,
+  },
+  threadKeyboardWrap: {
+    flex: 1,
+  },
+  threadHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+  },
+  threadHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  threadHeaderTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  threadCloseBtn: {
+    padding: 4,
+  },
+  threadListContent: {
+    padding: 16,
+    paddingBottom: 24,
+  },
+  threadParentCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 14,
+  },
+  threadReplyCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    marginBottom: 8,
+  },
+  threadReplyBody: {
+    flex: 1,
+  },
+  threadReplyTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+  },
+  threadReplyAuthor: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  threadReplyTime: {
+    fontSize: 10,
+  },
+  threadReplyText: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  threadEmptyText: {
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 20,
+  },
+  threadComposer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    borderTopWidth: 1,
+  },
+  threadInput: {
+    flex: 1,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    fontSize: 14,
+    maxHeight: 100,
   },
 });

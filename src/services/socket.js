@@ -11,7 +11,12 @@ class SocketService {
   }
 
   async connect(userId) {
-    if (this.socket && this.userId === userId) return;
+    if (this.socket && this.userId === userId) {
+      if (this.socket.disconnected) {
+        this.socket.connect();
+      }
+      return;
+    }
 
     this.userId = userId;
     const apiBase = await getApiBase();

@@ -5,8 +5,31 @@ import { api } from '../services/api';
 import { socketService } from '../services/socket';
 import { callAudioService } from '../services/callAudio';
 import { notificationService } from '../services/notifications';
+import { webrtcService, isWebRTCAvailable } from '../services/webrtc';
 import { useAuth } from './AuthContext';
 import { COLORS, getTheme } from '../theme/colors';
+
+const appendChannelReply = (messages, parentId, replyMsg) => {
+  const replyId = replyMsg?._id || replyMsg?.id;
+  return messages.map((post) => {
+    const postId = post?._id || post?.id;
+    if (!postId || String(postId) !== String(parentId)) return post;
+
+    const existingReplies = Array.isArray(post.replies) ? post.replies : [];
+    const alreadyExists =
+      replyId &&
+      existingReplies.some((r) => String(r?._id || r?.id) === String(replyId));
+    if (alreadyExists) return post;
+
+    const nextReplies = [...existingReplies, replyMsg];
+    return {
+      ...post,
+      replies: nextReplies,
+      replyCount: Math.max(Number(post.replyCount) || 0, nextReplies.length),
+      lastReplyAt: replyMsg.createdAt || new Date().toISOString(),
+    };
+  });
+};
 
 const AppContext = createContext(null);
 const STORAGE_KEY_THEME = '@connectx_theme';
@@ -45,6 +68,9 @@ export const AppProvider = ({ children }) => {
   const [incomingCall, setIncomingCall] = useState(null);
   const [activeCall, setActiveCall] = useState(null);
   const [callDuration, setCallDuration] = useState(0);
+  const [localStream, setLocalStream] = useState(null);
+  const [remoteStream, setRemoteStream] = useState(null);
+  const [callConnectionState, setCallConnectionState] = useState('connecting');
 
   const callTimerRef = useRef(null);
   const notificationTimerRef = useRef(null);
@@ -53,11 +79,21 @@ export const AppProvider = ({ children }) => {
   const currentChannelRef = useRef(currentChannel);
   const channelsRef = useRef([]);
   const chatsRef = useRef([]);
+  const outgoingCallRef = useRef(null);
+  const activeCallRef = useRef(null);
   const appStateRef = useRef(AppState.currentState);
 
   useEffect(() => {
     activeConversationRef.current = activeConversation;
   }, [activeConversation]);
+
+  useEffect(() => {
+    outgoingCallRef.current = outgoingCall;
+  }, [outgoingCall]);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
 
   useEffect(() => {
     currentTabRef.current = currentTab;
@@ -338,24 +374,73 @@ export const AppProvider = ({ children }) => {
 
     // Direct Calling handlers
     const handleIncomingCall = (callData) => {
-      if (activeCall || outgoingCall) {
+      if (activeCallRef.current || outgoingCallRef.current) {
         socketService.sendCallBusy({
           callId: callData.callId,
-          targetUserId: callData.caller._id,
+          to: callData.caller?._id,
+          targetUserId: callData.caller?._id,
         });
         return;
       }
       setIncomingCall(callData);
       callAudioService.playIncomingRingtone();
+
+      if (appStateRef.current !== 'active') {
+        const callerName = callData.caller?.name || 'Someone';
+        const callLabel =
+          callData.callType === 'video' ? 'video call' : 'audio call';
+        notificationService.showChatNotification({
+          title: `Incoming ${callLabel}`,
+          body: `${callerName} is calling you`,
+          data: { type: 'call', callId: callData.callId },
+        });
+      }
+    };
+
+    const resetCallMedia = () => {
+      webrtcService.cleanup();
+      setLocalStream(null);
+      setRemoteStream(null);
+      setCallConnectionState('connecting');
     };
 
     const handleCallAccepted = (callData) => {
       callAudioService.stopAll();
+      const pendingOutgoing = outgoingCallRef.current;
+      const resolvedType =
+        callData?.acceptType ||
+        callData?.callType ||
+        pendingOutgoing?.callType ||
+        'audio';
+      const resolvedCallId = callData?.callId || pendingOutgoing?.callId;
+      const peerId =
+        pendingOutgoing?.recipientId ||
+        pendingOutgoing?.targetUserId ||
+        pendingOutgoing?.recipient?._id;
+
       setOutgoingCall(null);
       setActiveCall({
+        ...(pendingOutgoing || {}),
         ...callData,
+        callId: resolvedCallId,
+        callType: resolvedType,
         startTime: Date.now(),
       });
+      setCallConnectionState(isWebRTCAvailable() ? 'connecting' : 'no-webrtc');
+
+      if (resolvedCallId && peerId) {
+        webrtcService.startCall({
+          callId: resolvedCallId,
+          peerUserId: peerId,
+          isVideo: resolvedType === 'video',
+          isCaller: true,
+          onSignal: (sigPayload) => socketService.sendCallSignal(sigPayload),
+          onLocalStream: (info) => setLocalStream(info),
+          onRemoteStream: (info) => setRemoteStream(info),
+          onConnectionState: (state) => setCallConnectionState(state),
+        });
+      }
+
       // Start duration counter
       setCallDuration(0);
       if (callTimerRef.current) clearInterval(callTimerRef.current);
@@ -366,12 +451,14 @@ export const AppProvider = ({ children }) => {
 
     const handleCallRejected = () => {
       callAudioService.stopAll();
+      resetCallMedia();
       setOutgoingCall(null);
       setIncomingCall(null);
     };
 
     const handleCallEnded = () => {
       callAudioService.stopAll();
+      resetCallMedia();
       setOutgoingCall(null);
       setIncomingCall(null);
       setActiveCall(null);
@@ -383,8 +470,13 @@ export const AppProvider = ({ children }) => {
 
     const handleCallBusy = () => {
       callAudioService.stopAll();
+      resetCallMedia();
       setOutgoingCall(null);
       alert('The person is currently in another call.');
+    };
+
+    const handleCallSignal = (signalData) => {
+      webrtcService.handleSignal(signalData || {});
     };
 
     // Chat / Channel message events
@@ -548,18 +640,23 @@ export const AppProvider = ({ children }) => {
       );
       const isViewingThisChannel = Boolean(
         currentTabRef.current === 'teams' &&
-          !activeConversationRef.current &&
-          currentChannelRef.current?._id === targetChannelId &&
-          appStateRef.current === 'active'
+        !activeConversationRef.current &&
+        currentChannelRef.current?._id === targetChannelId &&
+        appStateRef.current === 'active'
       );
 
       if (currentChannelRef.current?._id === targetChannelId) {
-        const incomingId = msg?._id || msg?.id;
-        setChannelMessages((prev) =>
-          incomingId && prev.some((m) => String(m?._id || m?.id) === String(incomingId))
-            ? prev
-            : [...prev, msg]
-        );
+        const parentId = msg.parentMessageId?._id || msg.parentMessageId;
+        if (parentId) {
+          setChannelMessages((prev) => appendChannelReply(prev, parentId, msg));
+        } else {
+          const incomingId = msg?._id || msg?.id;
+          setChannelMessages((prev) =>
+            incomingId && prev.some((m) => String(m?._id || m?.id) === String(incomingId))
+              ? prev
+              : [...prev, { ...msg, replies: msg.replies || [] }]
+          );
+        }
       }
 
       if (!isOwnMessage && !isViewingThisChannel) {
@@ -645,6 +742,7 @@ export const AppProvider = ({ children }) => {
     socketService.on('call:rejected', handleCallRejected);
     socketService.on('call:ended', handleCallEnded);
     socketService.on('call:busy', handleCallBusy);
+    socketService.on('call:signal', handleCallSignal);
     socketService.on('chat:message:new', handleNewChatMessage);
     socketService.on('chat:message:updated', handleChatMessageUpdated);
     socketService.on('message:new', handleNewChannelMessage);
@@ -656,6 +754,7 @@ export const AppProvider = ({ children }) => {
       socketService.off('call:rejected', handleCallRejected);
       socketService.off('call:ended', handleCallEnded);
       socketService.off('call:busy', handleCallBusy);
+      socketService.off('call:signal', handleCallSignal);
       socketService.off('chat:message:new', handleNewChatMessage);
       socketService.off('chat:message:updated', handleChatMessageUpdated);
       socketService.off('message:new', handleNewChannelMessage);
@@ -666,6 +765,7 @@ export const AppProvider = ({ children }) => {
   // Calling Actions
   const startDirectCall = async (targetUser, callType = 'audio') => {
     if (!targetUser || !user) return;
+    socketService.connect(user._id);
     const callId = `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const callData = {
       callId,
@@ -677,6 +777,7 @@ export const AppProvider = ({ children }) => {
         title: user.title,
         department: user.department,
       },
+      recipientId: targetUser._id,
       targetUserId: targetUser._id,
       recipient: targetUser,
       callType,
@@ -690,13 +791,30 @@ export const AppProvider = ({ children }) => {
   const acceptIncomingCall = () => {
     if (!incomingCall) return;
     callAudioService.stopAll();
+    const resolvedType = incomingCall.callType || 'audio';
     const callData = {
       ...incomingCall,
+      callType: resolvedType,
       startTime: Date.now(),
     };
+    setCallConnectionState(isWebRTCAvailable() ? 'connecting' : 'no-webrtc');
+    if (incomingCall.callId && incomingCall.caller?._id) {
+      webrtcService.startCall({
+        callId: incomingCall.callId,
+        peerUserId: incomingCall.caller._id,
+        isVideo: resolvedType === 'video',
+        isCaller: false,
+        onSignal: (sigPayload) => socketService.sendCallSignal(sigPayload),
+        onLocalStream: (info) => setLocalStream(info),
+        onRemoteStream: (info) => setRemoteStream(info),
+        onConnectionState: (state) => setCallConnectionState(state),
+      });
+    }
     socketService.acceptCall({
       callId: incomingCall.callId,
-      targetUserId: incomingCall.caller._id,
+      to: incomingCall.caller?._id,
+      targetUserId: incomingCall.caller?._id,
+      acceptType: resolvedType,
     });
     setIncomingCall(null);
     setActiveCall(callData);
@@ -710,29 +828,42 @@ export const AppProvider = ({ children }) => {
   const rejectIncomingCall = () => {
     if (!incomingCall) return;
     callAudioService.stopAll();
+    webrtcService.cleanup();
+    setLocalStream(null);
+    setRemoteStream(null);
+    setCallConnectionState('connecting');
     socketService.rejectCall({
       callId: incomingCall.callId,
-      targetUserId: incomingCall.caller._id,
+      to: incomingCall.caller?._id,
+      targetUserId: incomingCall.caller?._id,
     });
     setIncomingCall(null);
   };
 
   const endActiveCall = () => {
     callAudioService.stopAll();
+    webrtcService.cleanup();
+    setLocalStream(null);
+    setRemoteStream(null);
+    setCallConnectionState('connecting');
     const targetId =
       activeCall?.caller?._id === user?._id
-        ? activeCall?.targetUserId
+        ? activeCall?.recipient?._id || activeCall?.recipientId || activeCall?.targetUserId
         : activeCall?.caller?._id;
 
     if (activeCall && targetId) {
       socketService.endCall({
         callId: activeCall.callId,
+        to: targetId,
         targetUserId: targetId,
       });
     } else if (outgoingCall) {
+      const outgoingTargetId =
+        outgoingCall.recipientId || outgoingCall.targetUserId || outgoingCall.recipient?._id;
       socketService.endCall({
         callId: outgoingCall.callId,
-        targetUserId: outgoingCall.targetUserId,
+        to: outgoingTargetId,
+        targetUserId: outgoingTargetId,
       });
     }
 
@@ -743,6 +874,22 @@ export const AppProvider = ({ children }) => {
       clearInterval(callTimerRef.current);
       callTimerRef.current = null;
     }
+  };
+
+  const toggleCallMute = (muted) => {
+    webrtcService.setMuted(muted);
+  };
+
+  const toggleCallVideo = (enabled) => {
+    webrtcService.setVideoEnabled(enabled);
+  };
+
+  const toggleCallSpeaker = (speakerOn) => {
+    webrtcService.setCallAudioRouting({ speakerOn });
+  };
+
+  const switchCallCamera = () => {
+    webrtcService.switchCamera();
   };
 
   // Activity actions
@@ -841,7 +988,7 @@ export const AppProvider = ({ children }) => {
         setChannelMessages((prev) =>
           sentId && prev.some((m) => String(m?._id || m?.id) === String(sentId))
             ? prev
-            : [...prev, res.message]
+            : [...prev, { ...res.message, replies: res.message.replies || [] }]
         );
         return true;
       }
@@ -849,6 +996,30 @@ export const AppProvider = ({ children }) => {
     } catch (err) {
       console.warn('[App] Send channel post error:', err.message);
       alert(err.message || 'Unable to post announcement');
+      return false;
+    }
+  };
+
+  const sendChannelReply = async (parentMessageId, text) => {
+    const replyText = text.trim();
+    if (!currentChannel || !parentMessageId || !replyText) return false;
+    try {
+      const res = await api.sendMessage({
+        channelId: currentChannel._id,
+        parentMessageId,
+        text: replyText,
+        content: replyText,
+      });
+      if (res.message) {
+        setChannelMessages((prev) =>
+          appendChannelReply(prev, parentMessageId, res.message)
+        );
+        return true;
+      }
+      return false;
+    } catch (err) {
+      console.warn('[App] Send channel reply error:', err.message);
+      alert(err.message || 'Unable to post reply');
       return false;
     }
   };
@@ -873,6 +1044,7 @@ export const AppProvider = ({ children }) => {
         unreadChannelCounts,
         unreadTeamsCount,
         sendChannelPost,
+        sendChannelReply,
         openChannelById,
         chats,
         unreadChatsCount,
@@ -895,10 +1067,17 @@ export const AppProvider = ({ children }) => {
         incomingCall,
         activeCall,
         callDuration,
+        localStream,
+        remoteStream,
+        callConnectionState,
         startDirectCall,
         acceptIncomingCall,
         rejectIncomingCall,
         endActiveCall,
+        toggleCallMute,
+        toggleCallVideo,
+        toggleCallSpeaker,
+        switchCallCamera,
       }}
     >
       {children}

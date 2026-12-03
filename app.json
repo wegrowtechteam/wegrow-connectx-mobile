@@ -7,9 +7,11 @@
     "primaryColor": "#5B5FC7",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.wegrow.connectx"
     },
     "android": {
+      "package": "com.wegrow.connectx",
       "adaptiveIcon": {
         "backgroundColor": "#181818",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -22,7 +24,14 @@
     },
     "plugins": [
       "expo-audio",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": "Allow WeGrow ConnectX to access your camera for video calls.",
+          "microphonePermission": "Allow WeGrow ConnectX to access your microphone for voice and video calls."
+        }
+      ]
     ]
   }
 }

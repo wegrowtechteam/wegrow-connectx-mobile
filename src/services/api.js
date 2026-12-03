@@ -68,11 +68,19 @@ const request = async (endpoint, options = {}) => {
     ...options.headers,
   };
 
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutMs = options.timeoutMs || 30000;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
   try {
     const fullUrl = `${base}${endpoint}`;
     const res = await fetch(fullUrl, {
       ...options,
       headers,
+      ...(controller ? { signal: controller.signal } : {}),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -80,8 +88,14 @@ const request = async (endpoint, options = {}) => {
     }
     return data;
   } catch (error) {
-    console.warn(`[API] Error on ${endpoint}:`, error.message);
-    throw error;
+    const msg =
+      error?.name === 'AbortError'
+        ? 'Request timed out. Please try again.'
+        : error.message;
+    console.warn(`[API] Error on ${endpoint}:`, msg);
+    throw new Error(msg);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 };
 

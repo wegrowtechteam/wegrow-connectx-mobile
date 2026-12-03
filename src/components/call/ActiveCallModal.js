@@ -1,17 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   Modal,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { getRTCView } from '../../services/webrtc';
 import { Avatar } from '../common/Avatar';
 import { COLORS } from '../../theme/colors';
-import { Mic, MicOff, Video, VideoOff, Volume2, PhoneOff } from 'lucide-react-native';
+import {
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+  SwitchCamera,
+  PhoneOff,
+} from 'lucide-react-native';
 
 const formatDuration = (seconds) => {
   const m = Math.floor(seconds / 60);
@@ -20,20 +30,94 @@ const formatDuration = (seconds) => {
 };
 
 export const ActiveCallModal = () => {
-  const { activeCall, callDuration, endActiveCall } = useApp();
+  const {
+    activeCall,
+    callDuration,
+    localStream,
+    remoteStream,
+    callConnectionState,
+    endActiveCall,
+    toggleCallMute,
+    toggleCallVideo,
+    toggleCallSpeaker,
+    switchCallCamera,
+  } = useApp();
   const { user } = useAuth();
 
+  const isVideoCall = activeCall?.callType === 'video';
   const [isMuted, setIsMuted] = useState(false);
-  const [isVideoOn, setIsVideoOn] = useState(activeCall?.callType === 'video');
-  const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const [isVideoOn, setIsVideoOn] = useState(isVideoCall);
+  const [isSpeakerOn, setIsSpeakerOn] = useState(isVideoCall);
+  const [isFrontCamera, setIsFrontCamera] = useState(true);
+
+  useEffect(() => {
+    const videoCall = activeCall?.callType === 'video';
+    setIsMuted(false);
+    setIsVideoOn(videoCall);
+    setIsSpeakerOn(videoCall);
+    setIsFrontCamera(true);
+  }, [activeCall?.callId, activeCall?.callType]);
 
   if (!activeCall) return null;
 
-  // Identify remote participant
+  const RTCView = getRTCView();
   const remoteUser =
     activeCall.caller?._id === user?._id
       ? activeCall.recipient || { name: 'Participant' }
       : activeCall.caller || { name: 'Caller' };
+
+  const remoteUrl = remoteStream?.url || remoteStream?.toURL?.() || null;
+  const remoteHasVideo = Boolean(
+    isVideoCall &&
+      remoteUrl &&
+      (remoteStream?.hasVideo ?? remoteStream?.getVideoTracks?.()?.length > 0)
+  );
+
+  const localUrl = localStream?.url || localStream?.toURL?.() || null;
+  const localHasVideo = Boolean(
+    isVideoCall &&
+      isVideoOn &&
+      localUrl &&
+      (localStream?.hasVideo ?? localStream?.getVideoTracks?.()?.length > 0)
+  );
+
+  const handleToggleMute = () => {
+    const next = !isMuted;
+    setIsMuted(next);
+    toggleCallMute(next);
+  };
+
+  const handleToggleVideo = () => {
+    if (!isVideoCall) return;
+    const next = !isVideoOn;
+    setIsVideoOn(next);
+    toggleCallVideo(next);
+  };
+
+  const handleToggleSpeaker = () => {
+    const next = !isSpeakerOn;
+    setIsSpeakerOn(next);
+    toggleCallSpeaker(next);
+  };
+
+  const handleSwitchCamera = () => {
+    if (!localHasVideo) return;
+    setIsFrontCamera((prev) => !prev);
+    switchCallCamera();
+  };
+
+  const getStatusLabel = () => {
+    if (callConnectionState === 'no-webrtc') {
+      return 'Install the APK build for live audio/video';
+    }
+    if (callConnectionState === 'connected') {
+      return isVideoCall ? 'Live Video & Audio Connected' : 'Live Voice Connected';
+    }
+    if (callConnectionState === 'failed' || callConnectionState === 'disconnected') {
+      return 'Reconnecting media...';
+    }
+    return 'Connecting audio & video...';
+  };
 
   return (
     <Modal visible={true} transparent={false} animationType="slide">
@@ -41,49 +125,75 @@ export const ActiveCallModal = () => {
         {/* Top Header with Duration */}
         <View style={styles.topBar}>
           <View style={styles.durationBadge}>
-            <View style={styles.liveDot} />
+            <View
+              style={[
+                styles.liveDot,
+                callConnectionState === 'connected' && styles.liveDotConnected,
+              ]}
+            />
             <Text style={styles.durationText}>{formatDuration(callDuration)}</Text>
           </View>
           <Text style={styles.callTitle}>
-            Teams {activeCall.callType === 'video' ? 'Video' : 'Audio'} Call
+            Teams {isVideoCall ? 'Video' : 'Audio'} Call
           </Text>
         </View>
 
         {/* Video / Tile Grid */}
         <View style={styles.videoGrid}>
-          {/* Main Remote User Tile */}
-          <View style={styles.remoteTile}>
-            <Avatar
-              name={remoteUser.name || 'Participant'}
-              size={90}
-              fontSize={32}
-              showStatus={false}
-              bgColor={COLORS.primary}
+          {RTCView && remoteHasVideo ? (
+            <RTCView
+              streamURL={remoteUrl}
+              style={styles.remoteVideo}
+              objectFit="cover"
+              zOrder={0}
             />
-            <Text style={styles.remoteName}>{remoteUser.name || 'Participant'}</Text>
-            <View style={styles.speakingIndicator}>
-              <Text style={styles.speakingText}>Connected (MS Teams Calling)</Text>
+          ) : (
+            <View style={styles.remoteTile}>
+              <Avatar
+                name={remoteUser.name || 'Participant'}
+                size={90}
+                fontSize={32}
+                showStatus={false}
+                bgColor={COLORS.primary}
+              />
+              <Text style={styles.remoteName}>{remoteUser.name || 'Participant'}</Text>
+              <View style={styles.speakingIndicator}>
+                <Text style={styles.speakingText}>{getStatusLabel()}</Text>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* Local User Mini-Tile Preview */}
           <View style={styles.localPreview}>
-            <Avatar
-              name={user?.name || 'You'}
-              size={36}
-              fontSize={13}
-              showStatus={false}
-              bgColor={COLORS.primaryDark}
-            />
-            <Text style={styles.localName}>You</Text>
+            {RTCView && localHasVideo ? (
+              <RTCView
+                streamURL={localUrl}
+                style={styles.localVideo}
+                objectFit="cover"
+                mirror={isFrontCamera}
+                zOrder={1}
+              />
+            ) : (
+              <View style={styles.localAvatarWrap}>
+                <Avatar
+                  name={user?.name || 'You'}
+                  size={36}
+                  fontSize={13}
+                  showStatus={false}
+                  bgColor={COLORS.primaryDark}
+                />
+                <Text style={styles.localName}>
+                  {isMuted ? 'Muted' : 'You'}
+                </Text>
+              </View>
+            )}
           </View>
         </View>
 
         {/* Bottom Call Controls Toolbar */}
         <View style={styles.controlsBar}>
-          {/* Mute Mic */}
           <TouchableOpacity
-            onPress={() => setIsMuted(!isMuted)}
+            onPress={handleToggleMute}
             style={[styles.toolBtn, isMuted && styles.toolBtnActive]}
             activeOpacity={0.7}
           >
@@ -94,29 +204,42 @@ export const ActiveCallModal = () => {
             )}
           </TouchableOpacity>
 
-          {/* Toggle Video */}
+          {isVideoCall && (
+            <TouchableOpacity
+              onPress={handleToggleVideo}
+              style={[styles.toolBtn, !isVideoOn && styles.toolBtnActive]}
+              activeOpacity={0.7}
+            >
+              {isVideoOn ? (
+                <Video size={22} color="#FFFFFF" />
+              ) : (
+                <VideoOff size={22} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+          )}
+
+          {isVideoCall && isVideoOn && (
+            <TouchableOpacity
+              onPress={handleSwitchCamera}
+              style={styles.toolBtn}
+              activeOpacity={0.7}
+            >
+              <SwitchCamera size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
-            onPress={() => setIsVideoOn(!isVideoOn)}
-            style={[styles.toolBtn, !isVideoOn && styles.toolBtnActive]}
+            onPress={handleToggleSpeaker}
+            style={[styles.toolBtn, isSpeakerOn && styles.toolBtnActive]}
             activeOpacity={0.7}
           >
-            {isVideoOn ? (
-              <Video size={22} color="#FFFFFF" />
+            {isSpeakerOn ? (
+              <Volume2 size={22} color="#FFFFFF" />
             ) : (
-              <VideoOff size={22} color="#FFFFFF" />
+              <VolumeX size={22} color="#FFFFFF" />
             )}
           </TouchableOpacity>
 
-          {/* Speaker */}
-          <TouchableOpacity
-            onPress={() => setIsSpeakerOn(!isSpeakerOn)}
-            style={[styles.toolBtn, !isSpeakerOn && styles.toolBtnActive]}
-            activeOpacity={0.7}
-          >
-            <Volume2 size={22} color="#FFFFFF" />
-          </TouchableOpacity>
-
-          {/* End Call */}
           <TouchableOpacity
             onPress={endActiveCall}
             style={styles.endBtn}
@@ -154,6 +277,9 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
+    backgroundColor: '#FAA81A',
+  },
+  liveDotConnected: {
     backgroundColor: '#6BB700',
   },
   durationText: {
@@ -174,12 +300,18 @@ const styles = StyleSheet.create({
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
     borderWidth: 1,
     borderColor: '#2A2C32',
+  },
+  remoteVideo: {
+    width: '100%',
+    height: '100%',
   },
   remoteTile: {
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 20,
   },
   remoteName: {
     color: '#FFFFFF',
@@ -200,17 +332,27 @@ const styles = StyleSheet.create({
     color: '#9EA2FF',
     fontSize: 11,
     fontWeight: '600',
+    textAlign: 'center',
   },
   localPreview: {
     position: 'absolute',
     bottom: 14,
     right: 14,
-    width: 80,
-    height: 100,
+    width: 96,
+    height: 128,
     backgroundColor: '#262830',
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#3A3C45',
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  localVideo: {
+    width: '100%',
+    height: '100%',
+  },
+  localAvatarWrap: {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
@@ -224,7 +366,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 18,
+    gap: 14,
     paddingVertical: 20,
     backgroundColor: '#141518',
     borderTopWidth: 1,
@@ -239,7 +381,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   toolBtnActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    backgroundColor: 'rgba(91, 95, 199, 0.65)',
   },
   endBtn: {
     width: 60,

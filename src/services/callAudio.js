@@ -1,165 +1,148 @@
 import { Platform, Vibration } from 'react-native';
 
-// Safe optional loading of audio without crashing Expo Go
-// In modern Expo Go (SDK 52+), ExponentAV is deprecated/removed and will throw a fatal error if imported directly
-let Audio = null;
+let createAudioPlayer = null;
+let setAudioModeAsync = null;
 
 try {
-  const { requireOptionalNativeModule } = require('expo-modules-core');
-  const hasExponentAV =
-    typeof requireOptionalNativeModule === 'function' &&
-    !!requireOptionalNativeModule('ExponentAV');
-
-  if (hasExponentAV) {
-    const ExpoAV = require('expo-av');
-    Audio = ExpoAV?.Audio || null;
-  }
+  const ExpoAudio = require('expo-audio');
+  createAudioPlayer = ExpoAudio?.createAudioPlayer || null;
+  setAudioModeAsync = ExpoAudio?.setAudioModeAsync || null;
 } catch (e) {
-  // Graceful fallback for Expo Go runtime where ExponentAV native binary is not bundled
-  Audio = null;
+  createAudioPlayer = null;
+  setAudioModeAsync = null;
 }
+
+const RINGTONE_SOURCE = require('../../assets/sounds/ringtone.wav');
+const DIALTONE_SOURCE = require('../../assets/sounds/dialtone.wav');
+const WEB_RINGTONE_URL = 'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3';
+const WEB_DIALTONE_URL = 'https://assets.mixkit.co/active_storage/sfx/2874/2874-preview.mp3';
 
 class MobileCallAudioService {
   constructor() {
-    this.ringtoneSound = null;
-    this.dialtoneSound = null;
+    this.player = null;
     this.webAudio = null;
     this.isPlaying = false;
+    this.sessionId = 0;
+  }
+
+  async _playNative({ source, webUrl, volume, vibrationPattern }) {
+    const session = ++this.sessionId;
+    await this._stopCurrent({ bumpSession: false });
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.Audio) {
+      try {
+        const webSound = new window.Audio(webUrl);
+        webSound.loop = true;
+        webSound.volume = volume;
+        webSound.play().catch(() => { });
+        this.webAudio = webSound;
+        this.isPlaying = true;
+      } catch (err) {
+        // ignore web audio autoplay policy error
+      }
+      return;
+    }
+
+    if (Platform.OS !== 'web') {
+      try {
+        Vibration.vibrate(vibrationPattern, true);
+      } catch (vErr) {
+        // ignore vibration error
+      }
+    }
+
+    if (!createAudioPlayer) return;
+
+    try {
+      if (setAudioModeAsync) {
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          shouldPlayInBackground: true,
+          interruptionMode: 'doNotMix',
+          shouldRouteThroughEarpiece: false,
+        });
+      }
+
+      if (session !== this.sessionId) return;
+
+      const player = createAudioPlayer(source);
+      player.loop = true;
+      player.volume = volume;
+      player.play();
+
+      if (session !== this.sessionId) {
+        try {
+          player.pause();
+          player.remove();
+        } catch (e) {
+          // ignore
+        }
+        return;
+      }
+
+      this.player = player;
+      this.isPlaying = true;
+    } catch (e) {
+      console.warn('[CallAudio] Playback error:', e?.message || e);
+    }
   }
 
   async playOutgoingDialtone() {
-    try {
-      this.stopAll();
-
-      // Web platform support
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.Audio) {
-        try {
-          const webSound = new window.Audio('https://assets.mixkit.co/active_storage/sfx/2874/2874-preview.mp3');
-          webSound.loop = true;
-          webSound.volume = 0.8;
-          webSound.play().catch(() => {});
-          this.webAudio = webSound;
-          this.isPlaying = true;
-          return;
-        } catch (err) {
-          // ignore web audio autoplay policy error
-        }
-      }
-
-      // Haptic vibration feedback for mobile devices
-      if (Platform.OS !== 'web') {
-        try {
-          Vibration.vibrate([0, 150, 800, 150, 800], true);
-        } catch (vErr) {
-          // ignore vibration error
-        }
-      }
-
-      // Native audio playback if supported
-      if (Audio) {
-        await Audio.setAudioModeAsync({
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-        });
-
-        const { sound } = await Audio.Sound.createAsync(
-          { uri: 'https://assets.mixkit.co/active_storage/sfx/2874/2874-preview.mp3' },
-          { shouldPlay: true, isLooping: true, volume: 0.8 }
-        );
-        this.dialtoneSound = sound;
-      }
-
-      this.isPlaying = true;
-    } catch (e) {
-      console.warn('[CallAudio] Outgoing audio playback error:', e?.message || e);
-    }
+    await this._playNative({
+      source: DIALTONE_SOURCE,
+      webUrl: WEB_DIALTONE_URL,
+      volume: 0.75,
+      vibrationPattern: [0, 150, 800, 150, 800],
+    });
   }
 
   async playIncomingRingtone() {
-    try {
-      this.stopAll();
+    await this._playNative({
+      source: RINGTONE_SOURCE,
+      webUrl: WEB_RINGTONE_URL,
+      volume: 1.0,
+      vibrationPattern: [0, 800, 600, 800, 600, 1000],
+    });
+  }
 
-      // Web platform support
-      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.Audio) {
-        try {
-          const webSound = new window.Audio('https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3');
-          webSound.loop = true;
-          webSound.volume = 1.0;
-          webSound.play().catch(() => {});
-          this.webAudio = webSound;
-          this.isPlaying = true;
-          return;
-        } catch (err) {
-          // ignore web audio autoplay policy error
-        }
-      }
-
-      // Haptic vibration feedback for incoming calls (Teams style ring vibration)
-      if (Platform.OS !== 'web') {
-        try {
-          Vibration.vibrate([0, 800, 600, 800, 600, 1000], true);
-        } catch (vErr) {
-          // ignore vibration error
-        }
-      }
-
-      // Native audio playback if supported
-      if (Audio) {
-        await Audio.setAudioModeAsync({
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-        });
-
-        const { sound } = await Audio.Sound.createAsync(
-          { uri: 'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3' },
-          { shouldPlay: true, isLooping: true, volume: 1.0 }
-        );
-        this.ringtoneSound = sound;
-      }
-
-      this.isPlaying = true;
-    } catch (e) {
-      console.warn('[CallAudio] Incoming audio playback error:', e?.message || e);
+  async _stopCurrent({ bumpSession = true } = {}) {
+    if (bumpSession) {
+      this.sessionId += 1;
     }
+
+    if (Platform.OS !== 'web') {
+      try {
+        Vibration.cancel();
+      } catch (e) {
+        // ignore
+      }
+    }
+
+    if (this.webAudio) {
+      try {
+        this.webAudio.pause();
+        this.webAudio.currentTime = 0;
+      } catch (e) {
+        // ignore
+      }
+      this.webAudio = null;
+    }
+
+    if (this.player) {
+      try {
+        this.player.pause();
+        this.player.remove();
+      } catch (e) {
+        // ignore
+      }
+      this.player = null;
+    }
+
+    this.isPlaying = false;
   }
 
   async stopAll() {
-    try {
-      // Stop haptic vibration
-      if (Platform.OS !== 'web') {
-        try {
-          Vibration.cancel();
-        } catch (e) {
-          // ignore
-        }
-      }
-
-      // Stop web audio
-      if (this.webAudio) {
-        try {
-          this.webAudio.pause();
-          this.webAudio.currentTime = 0;
-        } catch (e) {
-          // ignore
-        }
-        this.webAudio = null;
-      }
-
-      // Stop native audio
-      if (this.dialtoneSound) {
-        await this.dialtoneSound.stopAsync();
-        await this.dialtoneSound.unloadAsync();
-        this.dialtoneSound = null;
-      }
-      if (this.ringtoneSound) {
-        await this.ringtoneSound.stopAsync();
-        await this.ringtoneSound.unloadAsync();
-        this.ringtoneSound = null;
-      }
-      this.isPlaying = false;
-    } catch (e) {
-      // ignore
-    }
+    await this._stopCurrent({ bumpSession: true });
   }
 }
 
