@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,35 +6,40 @@ import {
   StyleSheet,
   TouchableOpacity,
   Animated,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../../context/AppContext';
 import { Avatar } from '../common/Avatar';
 import { COLORS } from '../../theme/colors';
-import { PhoneOff, Mic, MicOff, Volume2 } from 'lucide-react-native';
+import { PhoneOff, Mic, MicOff, Volume2, VolumeX } from 'lucide-react-native';
 
 export const OutgoingCallModal = () => {
-  const { outgoingCall, endActiveCall } = useApp();
+  const { outgoingCall, endActiveCall, toggleCallMute, toggleCallSpeaker } = useApp();
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const [isMuted, setIsMuted] = useState(false);
+  const [isSpeakerOn, setIsSpeakerOn] = useState(true);
 
   useEffect(() => {
-    if (outgoingCall) {
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, {
-            toValue: 1.25,
-            duration: 1000,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseAnim, {
-            toValue: 1,
-            duration: 1000,
-            useNativeDriver: true,
-          }),
-        ])
-      ).start();
-    }
-  }, [outgoingCall]);
+    if (!outgoingCall) return;
+    setIsMuted(false);
+    setIsSpeakerOn(true);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.25,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [outgoingCall, pulseAnim]);
 
   if (!outgoingCall) return null;
 
@@ -87,8 +92,20 @@ export const OutgoingCallModal = () => {
         {/* Bottom Call Controls */}
         <View style={styles.bottomControls}>
           <View style={styles.actionsRow}>
-            <TouchableOpacity style={styles.auxBtn} activeOpacity={0.7}>
-              <Mic size={22} color="#FFFFFF" />
+            <TouchableOpacity
+              style={[styles.auxBtn, isMuted && { backgroundColor: COLORS.primary }]}
+              activeOpacity={0.7}
+              onPress={() => {
+                const next = !isMuted;
+                setIsMuted(next);
+                toggleCallMute?.(next);
+              }}
+            >
+              {isMuted ? (
+                <MicOff size={22} color="#FFFFFF" />
+              ) : (
+                <Mic size={22} color="#FFFFFF" />
+              )}
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -99,8 +116,20 @@ export const OutgoingCallModal = () => {
               <PhoneOff size={28} color="#FFFFFF" />
             </TouchableOpacity>
 
-            <TouchableOpacity style={styles.auxBtn} activeOpacity={0.7}>
-              <Volume2 size={22} color="#FFFFFF" />
+            <TouchableOpacity
+              style={[styles.auxBtn, isSpeakerOn && { backgroundColor: COLORS.primary }]}
+              activeOpacity={0.7}
+              onPress={() => {
+                const next = !isSpeakerOn;
+                setIsSpeakerOn(next);
+                toggleCallSpeaker?.(next);
+              }}
+            >
+              {isSpeakerOn ? (
+                <Volume2 size={22} color="#FFFFFF" />
+              ) : (
+                <VolumeX size={22} color="#FFFFFF" />
+              )}
             </TouchableOpacity>
           </View>
           <Text style={styles.endCallLabel}>End Call</Text>

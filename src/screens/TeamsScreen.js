@@ -10,6 +10,7 @@ import {
   Platform,
   StyleSheet,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -24,6 +25,8 @@ import {
   Send,
   Sparkles,
   X,
+  Pencil,
+  Trash2,
 } from 'lucide-react-native';
 
 export const TeamsScreen = () => {
@@ -38,6 +41,9 @@ export const TeamsScreen = () => {
     unreadChannelCounts,
     sendChannelPost,
     sendChannelReply,
+    toggleChatReaction,
+    editMessage,
+    deleteMessage,
     theme,
     isDark,
   } = useApp();
@@ -45,10 +51,16 @@ export const TeamsScreen = () => {
   const [postTitle, setPostTitle] = useState('');
   const [postContent, setPostContent] = useState('');
   const [posting, setPosting] = useState(false);
+  const [editingPost, setEditingPost] = useState(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState(null);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+
+  const getChannelUnread = (ch) => {
+    const key = ch?.id || ch?._id;
+    return Number(unreadChannelCounts?.[key] || unreadChannelCounts?.[ch?._id] || 0);
+  };
 
   const threadListRef = useRef(null);
   const {
@@ -107,6 +119,19 @@ export const TeamsScreen = () => {
     if (!canPost || posting) return;
     setPosting(true);
     try {
+      if (editingPost) {
+        const ok = await editMessage(
+          editingPost._id || editingPost.id,
+          postContent.trim(),
+          postTitle.trim()
+        );
+        if (ok) {
+          setEditingPost(null);
+          setPostTitle('');
+          setPostContent('');
+        }
+        return;
+      }
       const ok = await sendChannelPost(postContent.trim(), postTitle.trim());
       if (ok) {
         setPostTitle('');
@@ -115,6 +140,27 @@ export const TeamsScreen = () => {
     } finally {
       setPosting(false);
     }
+  };
+
+  const handleStartEditPost = (post) => {
+    setEditingPost(post);
+    setPostTitle(post.subject || post.title || '');
+    setPostContent(post.text || post.content || post.body || '');
+  };
+
+  const handleDeletePost = (post) => {
+    Alert.alert(
+      'Delete Post',
+      'Delete this post and all its replies?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => deleteMessage(post._id || post.id),
+        },
+      ]
+    );
   };
 
   const handleSelectEmoji = (emoji) => {
@@ -131,7 +177,7 @@ export const TeamsScreen = () => {
             const isSelected = currentBrand === key;
             const brandUnread = channels
               .filter((ch) => ch.brandId === key)
-              .reduce((sum, ch) => sum + (Number(unreadChannelCounts?.[ch._id]) || 0), 0);
+              .reduce((sum, ch) => sum + getChannelUnread(ch), 0);
 
             return (
               <TouchableOpacity
@@ -190,9 +236,11 @@ export const TeamsScreen = () => {
           contentContainerStyle={styles.channelsScroll}
         >
           {visibleChannels.map((ch) => {
-            const isChannelActive = currentChannel?._id === ch._id;
+            const isChannelActive =
+              (currentChannel?.id && ch.id && currentChannel.id === ch.id) ||
+              currentChannel?._id === ch._id;
             const activeBrandColor = COLORS.brands[currentBrand]?.color || COLORS.primary;
-            const chUnread = Number(unreadChannelCounts?.[ch._id] || 0);
+            const chUnread = getChannelUnread(ch);
 
             return (
               <TouchableOpacity
@@ -291,6 +339,7 @@ export const TeamsScreen = () => {
                   size={36}
                   fontSize={13}
                   bgColor={COLORS.primary}
+                  borderColor={theme.surface}
                 />
                 <View style={styles.authorMeta}>
                   <Text style={[styles.authorName, { color: theme.text }]}>
@@ -298,8 +347,19 @@ export const TeamsScreen = () => {
                   </Text>
                   <Text style={[styles.authorDept, { color: theme.textMuted }]}>
                     {authorDept} • {new Date(postTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {item.edited ? ' • (edited)' : ''}
                   </Text>
                 </View>
+                {((item.sender?._id || item.sender) === user?._id || user?.role === 'admin') && (
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TouchableOpacity onPress={() => handleStartEditPost(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <Pencil size={14} color={theme.textMuted} />
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => handleDeletePost(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                      <Trash2 size={14} color="#C4314B" />
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
 
               {/* Optional Title / Subject */}
@@ -375,9 +435,13 @@ export const TeamsScreen = () => {
                 {item.reactions && item.reactions.length > 0 && (
                   <View style={styles.reactionsRow}>
                     {item.reactions.map((r, idx) => (
-                      <View key={idx} style={[styles.reactionPill, { backgroundColor: theme.reactionBg }]}>
+                      <TouchableOpacity
+                        key={idx}
+                        onPress={() => toggleChatReaction(item._id || item.id, r.emoji)}
+                        style={[styles.reactionPill, { backgroundColor: theme.reactionBg }]}
+                      >
                         <Text style={{ fontSize: 11 }}>{r.emoji} {r.users?.length || 1}</Text>
-                      </View>
+                      </TouchableOpacity>
                     ))}
                   </View>
                 )}
@@ -408,6 +472,22 @@ export const TeamsScreen = () => {
           },
         ]}
       >
+        {editingPost && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.primary }}>
+              Editing post
+            </Text>
+            <TouchableOpacity
+              onPress={() => {
+                setEditingPost(null);
+                setPostTitle('');
+                setPostContent('');
+              }}
+            >
+              <X size={15} color={theme.textMuted} />
+            </TouchableOpacity>
+          </View>
+        )}
         <TextInput
           style={[styles.composerTitleInput, { color: theme.text }]}
           placeholder="Subject / Title (optional)"

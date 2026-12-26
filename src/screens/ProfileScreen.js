@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,8 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
+  Alert,
+  Linking,
 } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
@@ -23,7 +25,11 @@ import {
   Check,
   Building,
   Mail,
+  CheckSquare,
+  ExternalLink,
 } from 'lucide-react-native';
+
+const TASK_TOGGLE_URL = 'https://tasktoggle.vercel.app';
 
 const STATUS_LIST = [
   { id: 'available', label: 'Available', color: '#6BB700' },
@@ -42,19 +48,36 @@ export const ProfileScreen = () => {
   const [serverUrl, setServerUrl] = useState('');
   const [isEditingServer, setIsEditingServer] = useState(false);
 
+  useEffect(() => {
+    setStatusMsg(user?.statusMessage || '');
+  }, [user?.statusMessage]);
+
+  useEffect(() => {
+    getApiBase().then((url) => setServerUrl(url || '')).catch(() => {});
+  }, []);
+
+  const handleOpenTaskToggle = () => {
+    const empId = encodeURIComponent(user?.employeeId || user?.empId || '');
+    const email = encodeURIComponent(user?.email || '');
+    const name = encodeURIComponent(user?.name || '');
+    Linking.openURL(`${TASK_TOGGLE_URL}/?empId=${empId}&email=${email}&name=${name}`).catch(() => {
+      Alert.alert('Error', 'Could not open TaskToggle.');
+    });
+  };
+
   const handleSelectStatus = (statusId) => {
     updateStatus(statusId, statusMsg);
   };
 
   const handleSaveStatusMsg = () => {
     updateStatus(user?.status || 'available', statusMsg);
-    alert('Status message updated!');
+    Alert.alert('Updated', 'Status message updated!');
   };
 
   const handleSaveServer = async () => {
     if (serverUrl.trim()) {
       await setApiBase(serverUrl.trim());
-      alert('Backend server URL updated! Please restart or reload app.');
+      Alert.alert('Saved', 'Backend server URL updated! Please restart or reload app.');
       setIsEditingServer(false);
     }
   };
@@ -229,6 +252,31 @@ export const ProfileScreen = () => {
             </TouchableOpacity>
           </View>
         )}
+      </View>
+
+      {/* Ecosystem Apps (TaskToggle) */}
+      <View style={[styles.sectionCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          WeGrow Ecosystem
+        </Text>
+        <TouchableOpacity
+          onPress={handleOpenTaskToggle}
+          style={[styles.prefRow, { borderBottomColor: 'transparent', paddingVertical: 6 }]}
+          activeOpacity={0.75}
+        >
+          <View style={styles.prefLeft}>
+            <CheckSquare size={20} color={COLORS.primary} />
+            <View>
+              <Text style={[styles.prefLabel, { color: theme.text, fontWeight: '700' }]}>
+                Open TaskToggle
+              </Text>
+              <Text style={{ fontSize: 11, color: theme.textMuted }}>
+                Launches with your ConnectX account ({user?.employeeId || user?.empId || user?.email})
+              </Text>
+            </View>
+          </View>
+          <ExternalLink size={16} color={COLORS.primary} />
+        </TouchableOpacity>
       </View>
 
       {/* Sign Out Button */}

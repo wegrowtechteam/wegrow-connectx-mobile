@@ -1,11 +1,13 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Platform, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { Avatar } from './Avatar';
 import { COLORS } from '../../theme/colors';
-import { Sun, Moon } from 'lucide-react-native';
+import { Sun, Moon, CheckSquare } from 'lucide-react-native';
+
+const TASK_TOGGLE_URL = 'https://tasktoggle.vercel.app';
 
 export const Header = () => {
   const insets = useSafeAreaInsets();
@@ -13,6 +15,14 @@ export const Header = () => {
   const { isDark, theme, toggleTheme, currentBrand, setCurrentTab } = useApp();
 
   const brandInfo = COLORS.brands[currentBrand] || COLORS.brands.wegrow;
+
+  const handleOpenTaskToggle = () => {
+    const empId = encodeURIComponent(user?.employeeId || user?.empId || '');
+    const email = encodeURIComponent(user?.email || '');
+    const name = encodeURIComponent(user?.name || '');
+    const url = `${TASK_TOGGLE_URL}/?empId=${empId}&email=${email}&name=${name}`;
+    Linking.openURL(url).catch(() => {});
+  };
 
   return (
     <View
@@ -50,6 +60,16 @@ export const Header = () => {
       </View>
 
       <View style={styles.rightRow}>
+        {/* TaskToggle Quick Launch */}
+        <TouchableOpacity
+          onPress={handleOpenTaskToggle}
+          style={[styles.iconButton, { backgroundColor: theme.inputBg }]}
+          activeOpacity={0.7}
+          accessibilityLabel="Open TaskToggle"
+        >
+          <CheckSquare size={17} color="#5B5FC7" />
+        </TouchableOpacity>
+
         {/* Dark / Light Mode Toggle */}
         <TouchableOpacity
           onPress={toggleTheme}
@@ -89,7 +109,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'between',
+    justifyContent: 'space-between',
     zIndex: 10,
   },
   leftRow: {

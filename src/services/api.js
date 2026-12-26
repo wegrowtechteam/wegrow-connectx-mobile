@@ -142,12 +142,24 @@ export const api = {
     }),
   getChannelMessages: (channelId) =>
     request(`/channels/${channelId}/messages`),
+  markChannelRead: (channelId) =>
+    request(`/channels/${channelId}/read`, {
+      method: 'PUT',
+    }),
 
   // Messages
   sendMessage: (msgData) =>
     request('/messages', {
       method: 'POST',
       body: JSON.stringify(msgData),
+    }),
+  editMessage: (messageId, text, subject) =>
+    request(`/messages/${messageId}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        text,
+        ...(subject !== undefined ? { subject } : {}),
+      }),
     }),
   toggleReaction: (messageId, emoji) =>
     request(`/messages/${messageId}/reaction`, {
@@ -165,16 +177,20 @@ export const api = {
   createChat: (type, participants, name) =>
     request('/chats', {
       method: 'POST',
-      body: JSON.stringify({ type, participants, name }),
+      body: JSON.stringify({ type, participants, participantIds: participants, name }),
     }),
   getChatMessages: (chatId) => request(`/chats/${chatId}/messages`),
+  markChatRead: (chatId) =>
+    request(`/chats/${chatId}/read`, {
+      method: 'PUT',
+    }),
   sendChatMessage: (chatId, text, attachments = []) =>
     request(`/chats/${chatId}/messages`, {
       method: 'POST',
       body: JSON.stringify({ text, attachments }),
     }),
   toggleChatReaction: (chatId, messageId, emoji) =>
-    request(`/chats/${chatId}/messages/${messageId}/reaction`, {
+    request(`/messages/${messageId}/reaction`, {
       method: 'PUT',
       body: JSON.stringify({ emoji }),
     }),

@@ -6,8 +6,8 @@ import {
   StyleSheet,
   TouchableOpacity,
   Animated,
-  SafeAreaView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useApp } from '../../context/AppContext';
 import { Avatar } from '../common/Avatar';
 import { COLORS } from '../../theme/colors';
@@ -18,23 +18,24 @@ export const IncomingCallModal = () => {
   const bounceAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    if (incomingCall) {
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(bounceAnim, {
-            toValue: 1.15,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-          Animated.timing(bounceAnim, {
-            toValue: 1,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-        ])
-      ).start();
-    }
-  }, [incomingCall]);
+    if (!incomingCall) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(bounceAnim, {
+          toValue: 1.15,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+        Animated.timing(bounceAnim, {
+          toValue: 1,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [incomingCall, bounceAnim]);
 
   if (!incomingCall) return null;
 

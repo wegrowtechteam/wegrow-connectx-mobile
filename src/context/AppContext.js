@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '../services/api';
 import { socketService } from '../services/socket';
@@ -7,7 +7,9 @@ import { callAudioService } from '../services/callAudio';
 import { notificationService } from '../services/notifications';
 import { webrtcService, isWebRTCAvailable } from '../services/webrtc';
 import { useAuth } from './AuthContext';
-import { COLORS, getTheme } from '../theme/colors';
+import { getTheme } from '../theme/colors';
+
+const getChannelKey = (ch) => ch?.id || ch?._id || null;
 
 const appendChannelReply = (messages, parentId, replyMsg) => {
   const replyId = replyMsg?._id || replyMsg?.id;
@@ -31,15 +33,84 @@ const appendChannelReply = (messages, parentId, replyMsg) => {
   });
 };
 
+const updateChannelMessageById = (messages, updatedMsg) => {
+  const targetId = String(updatedMsg?._id || updatedMsg?.id || '');
+  if (!targetId) return messages;
+  return messages.map((m) => {
+    if (String(m?._id || m?.id) === targetId) {
+      return { ...updatedMsg, replies: Array.isArray(m.replies) ? m.replies : (updatedMsg.replies || []) };
+    }
+    if (Array.isArray(m.replies) && m.replies.some((r) => String(r?._id || r?.id) === targetId)) {
+      return {
+        ...m,
+        replies: m.replies.map((r) =>
+          String(r?._id || r?.id) === targetId ? updatedMsg : r
+        ),
+      };
+    }
+    return m;
+  });
+};
+
+const removeChannelMessageById = (messages, messageId, parentMessageId = null) => {
+  const targetId = String(messageId || '');
+  if (!targetId) return messages;
+  if (parentMessageId) {
+    return messages.map((m) => {
+      if (String(m?._id || m?.id) !== String(parentMessageId)) return m;
+      const nextReplies = (m.replies || []).filter(
+        (r) => String(r?._id || r?.id) !== targetId
+      );
+      return {
+        ...m,
+        replies: nextReplies,
+        replyCount: Math.max(0, nextReplies.length),
+      };
+    });
+  }
+  return messages
+    .filter((m) => String(m?._id || m?.id) !== targetId)
+    .map((m) => {
+      if (!Array.isArray(m.replies)) return m;
+      const nextReplies = m.replies.filter(
+        (r) => String(r?._id || r?.id) !== targetId
+      );
+      if (nextReplies.length === m.replies.length) return m;
+      return { ...m, replies: nextReplies, replyCount: nextReplies.length };
+    });
+};
+
 const AppContext = createContext(null);
 const STORAGE_KEY_THEME = '@connectx_theme';
 
 export const AppProvider = ({ children }) => {
-  const { user } = useAuth();
+  const { user, syncLocalUserStatus } = useAuth();
 
-  // Navigation
-  const [currentTab, setCurrentTab] = useState('chat'); // 'activity' | 'chat' | 'teams' | 'calls' | 'profile'
-  const [activeConversation, setActiveConversation] = useState(null); // chat object when conversation screen is open
+  // Navigation + History stack for Android back button
+  const [currentTab, setCurrentTabState] = useState('chat'); // 'activity' | 'chat' | 'teams' | 'calls' | 'profile'
+  const tabHistoryRef = useRef([]);
+  const [activeConversation, setActiveConversation] = useState(null);
+
+  const setCurrentTab = useCallback((nextTab) => {
+    setCurrentTabState((prevTab) => {
+      if (prevTab && prevTab !== nextTab) {
+        const nextHistory = [...tabHistoryRef.current, prevTab].slice(-10);
+        tabHistoryRef.current = nextHistory;
+      }
+      return nextTab;
+    });
+  }, []);
+
+  const goBackTab = useCallback(() => {
+    if (tabHistoryRef.current.length > 0) {
+      const history = [...tabHistoryRef.current];
+      const prevTab = history.pop();
+      tabHistoryRef.current = history;
+      setCurrentTabState(prevTab || 'chat');
+      return true;
+    }
+    return false;
+  }, []);
 
   // Theme
   const [isDark, setIsDark] = useState(true);
@@ -77,39 +148,34 @@ export const AppProvider = ({ children }) => {
   const activeConversationRef = useRef(null);
   const currentTabRef = useRef(currentTab);
   const currentChannelRef = useRef(currentChannel);
+  const currentBrandRef = useRef(currentBrand);
   const channelsRef = useRef([]);
   const chatsRef = useRef([]);
   const outgoingCallRef = useRef(null);
   const activeCallRef = useRef(null);
   const appStateRef = useRef(AppState.currentState);
+  const userRef = useRef(user);
+  const syncLocalUserStatusRef = useRef(syncLocalUserStatus);
+  const initialNotifHandledRef = useRef(false);
 
-  useEffect(() => {
-    activeConversationRef.current = activeConversation;
-  }, [activeConversation]);
+  useEffect(() => { activeConversationRef.current = activeConversation; }, [activeConversation]);
+  useEffect(() => { outgoingCallRef.current = outgoingCall; }, [outgoingCall]);
+  useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
+  useEffect(() => { currentTabRef.current = currentTab; }, [currentTab]);
+  useEffect(() => { currentChannelRef.current = currentChannel; }, [currentChannel]);
+  useEffect(() => { currentBrandRef.current = currentBrand; }, [currentBrand]);
+  useEffect(() => { channelsRef.current = channels; }, [channels]);
+  useEffect(() => { chatsRef.current = chats; }, [chats]);
+  useEffect(() => { userRef.current = user; }, [user]);
+  useEffect(() => { syncLocalUserStatusRef.current = syncLocalUserStatus; }, [syncLocalUserStatus]);
 
+  // Clear timers on unmount
   useEffect(() => {
-    outgoingCallRef.current = outgoingCall;
-  }, [outgoingCall]);
-
-  useEffect(() => {
-    activeCallRef.current = activeCall;
-  }, [activeCall]);
-
-  useEffect(() => {
-    currentTabRef.current = currentTab;
-  }, [currentTab]);
-
-  useEffect(() => {
-    currentChannelRef.current = currentChannel;
-  }, [currentChannel]);
-
-  useEffect(() => {
-    channelsRef.current = channels;
-  }, [channels]);
-
-  useEffect(() => {
-    chatsRef.current = chats;
-  }, [chats]);
+    return () => {
+      if (callTimerRef.current) clearInterval(callTimerRef.current);
+      if (notificationTimerRef.current) clearTimeout(notificationTimerRef.current);
+    };
+  }, []);
 
   // Load theme preference
   useEffect(() => {
@@ -134,7 +200,8 @@ export const AppProvider = ({ children }) => {
 
   // Load global data
   const loadData = useCallback(async () => {
-    if (!user) return;
+    const activeUser = userRef.current;
+    if (!activeUser) return;
     try {
       const [brandsRes, channelsRes, chatsRes, usersRes, activitiesRes] = await Promise.all([
         api.getBrands().catch(() => ({})),
@@ -147,9 +214,17 @@ export const AppProvider = ({ children }) => {
       if (brandsRes.brands) setBrands(brandsRes.brands);
       if (channelsRes.channels) {
         setChannels(channelsRes.channels);
+        const nextUnreadMap = {};
+        channelsRes.channels.forEach((ch) => {
+          const key = getChannelKey(ch);
+          const count = Number(ch.unreadCounts?.[activeUser._id] || 0);
+          if (key) nextUnreadMap[key] = Number.isFinite(count) ? count : 0;
+        });
+        setUnreadChannelCounts(nextUnreadMap);
+
         if (!currentChannelRef.current && channelsRes.channels.length > 0) {
           const matching = channelsRes.channels.find(
-            (ch) => !ch.brandId || ch.brandId === currentBrand
+            (ch) => !ch.brandId || ch.brandId === currentBrandRef.current
           );
           setCurrentChannel(matching || channelsRes.channels[0]);
         }
@@ -158,31 +233,36 @@ export const AppProvider = ({ children }) => {
         setChats(chatsRes.chats);
       }
       if (usersRes.users) {
-        // filter out current user
-        setUsers(usersRes.users.filter((u) => u._id !== user._id));
+        setUsers(usersRes.users.filter((u) => String(u._id) !== String(activeUser._id)));
       }
       if (activitiesRes.activities) {
         setActivities(activitiesRes.activities);
-        const unread = activitiesRes.activities.filter((a) => !a.isRead).length;
+        const unread = Number.isFinite(activitiesRes.unreadCount)
+          ? activitiesRes.unreadCount
+          : activitiesRes.activities.filter((a) => !a.isRead).length;
         setUnreadActivitiesCount(unread);
       }
     } catch (err) {
       console.warn('[App] Load data error:', err.message);
     }
-  }, [user]);
+  }, [user?._id]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    if (user?._id) {
+      loadData();
+    }
+  }, [user?._id, loadData]);
 
-  // Load messages when currentChannel changes
+  // Load messages when currentChannel changes & clear unread count on server
   useEffect(() => {
     if (!currentChannel) return;
-    socketService.joinChannel(currentChannel._id);
+    const chKey = getChannelKey(currentChannel);
+    if (!chKey) return;
+    socketService.joinChannel(chKey);
 
     const fetchChannelMessages = async () => {
       try {
-        const res = await api.getChannelMessages(currentChannel._id);
+        const res = await api.getChannelMessages(chKey);
         if (res.messages) {
           setChannelMessages(res.messages);
         }
@@ -196,11 +276,13 @@ export const AppProvider = ({ children }) => {
 
   // Clear unread badge when viewing a channel in Teams tab
   useEffect(() => {
-    if (currentTab === 'teams' && !activeConversation && currentChannel?._id) {
+    const chKey = getChannelKey(currentChannel);
+    if (currentTab === 'teams' && !activeConversation && chKey) {
       setUnreadChannelCounts((prev) => {
-        if (!prev[currentChannel._id]) return prev;
-        return { ...prev, [currentChannel._id]: 0 };
+        if (!prev[chKey]) return prev;
+        return { ...prev, [chKey]: 0 };
       });
+      api.markChannelRead(chKey).catch(() => {});
     }
   }, [currentTab, activeConversation, currentChannel]);
 
@@ -226,34 +308,49 @@ export const AppProvider = ({ children }) => {
     }, 4500);
   }, []);
 
-  const openChatById = useCallback(
-    async (chatId) => {
-      if (!chatId) return;
-      const existing = chatsRef.current.find((c) => c._id === chatId);
-      if (existing) {
-        setActiveConversation(existing);
+  const openChatById = useCallback(async (chatId) => {
+    if (!chatId) return;
+    const targetId = String(chatId);
+    const existing = chatsRef.current.find((c) => String(c._id) === targetId);
+    if (existing) {
+      setActiveConversation(existing);
+      setCurrentTab('chat');
+      return;
+    }
+    try {
+      const res = await api.getChat(targetId);
+      if (res.chat) {
+        setChats((prev) =>
+          prev.some((c) => String(c._id) === String(res.chat._id)) ? prev : [res.chat, ...prev]
+        );
+        setActiveConversation(res.chat);
         setCurrentTab('chat');
         return;
       }
+    } catch (err) {
+      // Fallback: reload all chats and locate target
       try {
-        const res = await api.getChat(chatId);
-        if (res.chat) {
-          setChats((prev) =>
-            prev.some((c) => c._id === res.chat._id) ? prev : [res.chat, ...prev]
-          );
-          setActiveConversation(res.chat);
-          setCurrentTab('chat');
+        const listRes = await api.getChats();
+        if (listRes.chats) {
+          setChats(listRes.chats);
+          const found = listRes.chats.find((c) => String(c._id) === targetId);
+          if (found) {
+            setActiveConversation(found);
+            setCurrentTab('chat');
+          }
         }
-      } catch (err) {
+      } catch (e) {
         console.warn('[App] Open chat error:', err.message);
       }
-    },
-    []
-  );
+    }
+  }, [setCurrentTab]);
 
   const openChannelById = useCallback((channelId, brandId = null) => {
     if (!channelId) return;
-    const found = channelsRef.current.find((c) => c._id === channelId);
+    const target = String(channelId);
+    const found = channelsRef.current.find(
+      (c) => String(c.id) === target || String(c._id) === target
+    );
     setActiveConversation(null);
     if (brandId || found?.brandId) {
       setCurrentBrand(brandId || found.brandId);
@@ -262,58 +359,82 @@ export const AppProvider = ({ children }) => {
       setCurrentChannel(found);
     }
     setCurrentTab('teams');
-  }, []);
+  }, [setCurrentTab]);
 
-  // Initialize local notifications & tap handler
+  // Handle notification data routing
+  const routeNotificationData = useCallback((data) => {
+    if (!data) return;
+    const linkApp = data.link?.app || data.type;
+    const targetId = data.link?.targetId;
+
+    if (data.chatId || (linkApp === 'chat' && targetId)) {
+      openChatById(data.chatId || targetId);
+    } else if (data.channelId || (linkApp === 'teams' && targetId)) {
+      const chId = data.channelId || targetId;
+      const brandGuess =
+        data.brandId || (typeof chId === 'string' && chId.includes('-') ? chId.split('-')[0] : null);
+      openChannelById(chId, brandGuess);
+    } else if (linkApp === 'teams') {
+      setActiveConversation(null);
+      setCurrentTab('teams');
+    } else if (linkApp === 'activity') {
+      setActiveConversation(null);
+      setCurrentTab('activity');
+    }
+  }, [openChatById, openChannelById, setCurrentTab]);
+
+  // Initialize local notifications, foreground tap listener, AND cold-start tap response
   useEffect(() => {
-    if (!user) return;
+    if (!user?._id) return;
     notificationService.init();
+
+    if (!initialNotifHandledRef.current) {
+      initialNotifHandledRef.current = true;
+      notificationService.getInitialNotificationData().then((data) => {
+        if (data) {
+          setTimeout(() => routeNotificationData(data), 350);
+        }
+      });
+    }
+
     const sub = notificationService.addTapListener((data) => {
-      if (data?.chatId) {
-        openChatById(data.chatId);
-      } else if (data?.channelId) {
-        openChannelById(data.channelId, data.brandId);
-      } else if (data?.type === 'teams') {
-        setActiveConversation(null);
-        setCurrentTab('teams');
-      } else if (data?.type === 'activity') {
-        setCurrentTab('activity');
-      }
+      routeNotificationData(data);
     });
     return () => sub.remove();
-  }, [user, openChatById, openChannelById]);
+  }, [user?._id, routeNotificationData]);
 
   // Refresh data and reconnect socket when returning to foreground
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
       const prevState = appStateRef.current;
       appStateRef.current = nextState;
-      if (prevState !== 'active' && nextState === 'active' && user) {
-        socketService.connect(user._id);
+      if (prevState !== 'active' && nextState === 'active' && userRef.current) {
+        socketService.connect(userRef.current._id);
         loadData();
       }
     });
     return () => sub.remove();
-  }, [user, loadData]);
+  }, [loadData]);
 
-  // Keep all user chats & channels joined on the socket so unread counts & notifications arrive in real time
+  // Keep all user chats & channels joined on the socket
   useEffect(() => {
-    if (!user || chats.length === 0) return;
+    if (!user?._id || chats.length === 0) return;
     chats.forEach((c) => {
       if (c?._id) {
         socketService.joinChat(c._id);
       }
     });
-  }, [user, chats]);
+  }, [user?._id, chats]);
 
   useEffect(() => {
-    if (!user || channels.length === 0) return;
+    if (!user?._id || channels.length === 0) return;
     channels.forEach((ch) => {
-      if (ch?._id) {
-        socketService.joinChannel(ch._id);
+      const chKey = getChannelKey(ch);
+      if (chKey) {
+        socketService.joinChannel(chKey);
       }
     });
-  }, [user, channels]);
+  }, [user?._id, channels]);
 
   // Compute total unread counts & sync app badge
   const unreadChatsCount = chats.reduce((sum, chat) => {
@@ -327,36 +448,39 @@ export const AppProvider = ({ children }) => {
   );
 
   useEffect(() => {
-    if (!user) return;
+    if (!user?._id) return;
     notificationService.setBadgeCount(
       unreadChatsCount + unreadTeamsCount + unreadActivitiesCount
     );
-  }, [user, unreadChatsCount, unreadTeamsCount, unreadActivitiesCount]);
+  }, [user?._id, unreadChatsCount, unreadTeamsCount, unreadActivitiesCount]);
 
-  // Load messages when activeConversation changes and clear its unread count
+  // Load messages when activeConversation changes and clear its unread count on server
   useEffect(() => {
     if (!activeConversation) return;
-    socketService.joinChat(activeConversation._id);
+    const chatId = activeConversation._id;
+    socketService.joinChat(chatId);
 
-    if (user?._id) {
+    if (userRef.current?._id) {
+      const uid = userRef.current._id;
       setChats((prev) =>
         prev.map((c) =>
-          c._id === activeConversation._id
+          String(c._id) === String(chatId)
             ? {
-              ...c,
-              unreadCounts: {
-                ...(c.unreadCounts || {}),
-                [user._id]: 0,
-              },
-            }
+                ...c,
+                unreadCounts: {
+                  ...(c.unreadCounts || {}),
+                  [uid]: 0,
+                },
+              }
             : c
         )
       );
+      api.markChatRead(chatId).catch(() => {});
     }
 
     const fetchChatMessages = async () => {
       try {
-        const res = await api.getChatMessages(activeConversation._id);
+        const res = await api.getChatMessages(chatId);
         if (res.messages) {
           setChatMessages(res.messages);
         }
@@ -366,11 +490,72 @@ export const AppProvider = ({ children }) => {
     };
 
     fetchChatMessages();
-  }, [activeConversation, user]);
+  }, [activeConversation?._id]);
 
-  // Socket event subscriptions
+  // Socket event subscriptions (stable dependencies using refs!)
   useEffect(() => {
-    if (!user) return;
+    if (!user?._id) return;
+    const myUserId = String(user._id);
+
+    const resetCallMedia = () => {
+      webrtcService.cleanup();
+      setLocalStream(null);
+      setRemoteStream(null);
+      setCallConnectionState('connecting');
+    };
+
+    // Real-time Presence listener (fixes #3 & #4)
+    const handleUserPresence = ({ userId, status, statusMessage }) => {
+      if (!userId) return;
+      const uid = String(userId);
+      if (uid === myUserId) {
+        syncLocalUserStatusRef.current?.(status, statusMessage);
+        return;
+      }
+      setUsers((prev) =>
+        prev.map((u) =>
+          String(u._id) === uid
+            ? {
+                ...u,
+                status: status || u.status,
+                statusMessage: statusMessage !== undefined ? statusMessage : u.statusMessage,
+              }
+            : u
+        )
+      );
+      setChats((prev) =>
+        prev.map((c) => ({
+          ...c,
+          participants: Array.isArray(c.participants)
+            ? c.participants.map((p) =>
+                String(p._id) === uid
+                  ? {
+                      ...p,
+                      status: status || p.status,
+                      statusMessage: statusMessage !== undefined ? statusMessage : p.statusMessage,
+                    }
+                  : p
+              )
+            : c.participants,
+        }))
+      );
+      setActiveConversation((prev) => {
+        if (!prev || !Array.isArray(prev.participants)) return prev;
+        if (!prev.participants.some((p) => String(p._id) === uid)) return prev;
+        return {
+          ...prev,
+          participants: prev.participants.map((p) =>
+            String(p._id) === uid
+              ? {
+                  ...p,
+                  status: status || p.status,
+                  statusMessage: statusMessage !== undefined ? statusMessage : p.statusMessage,
+                }
+              : p
+          ),
+        };
+      });
+    };
 
     // Direct Calling handlers
     const handleIncomingCall = (callData) => {
@@ -387,21 +572,13 @@ export const AppProvider = ({ children }) => {
 
       if (appStateRef.current !== 'active') {
         const callerName = callData.caller?.name || 'Someone';
-        const callLabel =
-          callData.callType === 'video' ? 'video call' : 'audio call';
+        const callLabel = callData.callType === 'video' ? 'video call' : 'audio call';
         notificationService.showChatNotification({
           title: `Incoming ${callLabel}`,
           body: `${callerName} is calling you`,
           data: { type: 'call', callId: callData.callId },
         });
       }
-    };
-
-    const resetCallMedia = () => {
-      webrtcService.cleanup();
-      setLocalStream(null);
-      setRemoteStream(null);
-      setCallConnectionState('connecting');
     };
 
     const handleCallAccepted = (callData) => {
@@ -441,7 +618,6 @@ export const AppProvider = ({ children }) => {
         });
       }
 
-      // Start duration counter
       setCallDuration(0);
       if (callTimerRef.current) clearInterval(callTimerRef.current);
       callTimerRef.current = setInterval(() => {
@@ -472,105 +648,89 @@ export const AppProvider = ({ children }) => {
       callAudioService.stopAll();
       resetCallMedia();
       setOutgoingCall(null);
-      alert('The person is currently in another call.');
+      Alert.alert('User Busy', 'The person is currently in another call.');
     };
 
     const handleCallSignal = (signalData) => {
       webrtcService.handleSignal(signalData || {});
     };
 
-    // Chat / Channel message events
+    // Chat message events
     const handleNewChatMessage = (payload) => {
       const rawMsg =
         payload?.message && typeof payload.message === 'object'
           ? payload.message
           : payload;
-      const targetChatId =
-        payload?.chatId ||
-        rawMsg?.chatId ||
-        rawMsg?.chat?._id ||
-        rawMsg?.chat;
+      const targetChatId = String(
+        payload?.chatId || rawMsg?.chatId || rawMsg?.chat?._id || rawMsg?.chat || ''
+      );
       if (!targetChatId || !rawMsg) return;
 
       const msg = {
         ...rawMsg,
         chatId: targetChatId,
-        text:
-          rawMsg.text ??
-          rawMsg.content ??
-          rawMsg.body ??
-          payload?.text ??
-          '',
-        createdAt:
-          rawMsg.createdAt ||
-          rawMsg.timestamp ||
-          payload?.createdAt ||
-          new Date().toISOString(),
+        text: rawMsg.text ?? rawMsg.content ?? rawMsg.body ?? payload?.text ?? '',
+        createdAt: rawMsg.createdAt || rawMsg.timestamp || payload?.createdAt || new Date().toISOString(),
       };
 
-      const senderId = msg.sender?._id || msg.sender;
-      const isOwnMessage = Boolean(
-        senderId && user?._id && String(senderId) === String(user._id)
-      );
+      const senderId = String(msg.sender?._id || msg.sender || '');
+      const isOwnMessage = Boolean(senderId && senderId === myUserId);
       const currentOpenChat = activeConversationRef.current;
       const isViewingThisChat = Boolean(
-        currentOpenChat?._id === targetChatId && appStateRef.current === 'active'
+        currentOpenChat && String(currentOpenChat._id) === targetChatId && appStateRef.current === 'active'
       );
 
-      if (currentOpenChat?._id === targetChatId) {
+      if (currentOpenChat && String(currentOpenChat._id) === targetChatId) {
         const incomingId = msg?._id || msg?.id;
         setChatMessages((prev) =>
           incomingId && prev.some((m) => String(m?._id || m?.id) === String(incomingId))
             ? prev
             : [...prev, msg]
         );
+        if (!isOwnMessage && appStateRef.current === 'active') {
+          api.markChatRead(targetChatId).catch(() => {});
+        }
       }
 
-      const existingChat = chatsRef.current.find((c) => c._id === targetChatId);
+      const existingChat = chatsRef.current.find((c) => String(c._id) === targetChatId);
       if (existingChat) {
         setChats((prev) => {
           const updated = prev.map((c) => {
-            if (c._id !== targetChatId) return c;
-            const prevUnread = Number(c.unreadCounts?.[user._id] || 0);
-            const nextUnread =
-              isOwnMessage || isViewingThisChat ? 0 : prevUnread + 1;
+            if (String(c._id) !== targetChatId) return c;
+            const prevUnread = Number(c.unreadCounts?.[myUserId] || 0);
+            const nextUnread = isOwnMessage || isViewingThisChat ? 0 : prevUnread + 1;
             return {
               ...c,
-              lastMessage: msg,
+              lastMessage: {
+                text: msg.text,
+                sender: msg.sender,
+                timestamp: msg.createdAt,
+              },
               updatedAt: msg.createdAt,
               unreadCounts: {
                 ...(c.unreadCounts || {}),
-                [user._id]: nextUnread,
+                [myUserId]: nextUnread,
               },
             };
           });
-          const target = updated.find((c) => c._id === targetChatId);
-          return target
-            ? [target, ...updated.filter((c) => c._id !== targetChatId)]
-            : updated;
+          const target = updated.find((c) => String(c._id) === targetChatId);
+          return target ? [target, ...updated.filter((c) => String(c._id) !== targetChatId)] : updated;
         });
       } else {
-        api
-          .getChats()
-          .then((res) => {
-            if (res.chats) setChats(res.chats);
-          })
-          .catch(() => { });
+        api.getChats().then((res) => {
+          if (res.chats) setChats(res.chats);
+        }).catch(() => {});
       }
 
       if (!isOwnMessage && !isViewingThisChat) {
         const otherParticipant =
           existingChat?.type === 'direct'
-            ? existingChat.participants?.find((p) => p._id !== user._id)
+            ? existingChat.participants?.find((p) => String(p._id) !== myUserId)
             : null;
         const senderName =
-          msg.sender?.name ||
-          otherParticipant?.name ||
-          existingChat?.name ||
-          'New Message';
+          msg.sender?.name || otherParticipant?.name || existingChat?.name || 'New Message';
         const bodyText =
-          msg.text ||
-          (msg.attachments?.length ? '📎 Sent an attachment' : 'Sent a message');
+          msg.text || (msg.attachments?.length ? '📎 Sent an attachment' : 'Sent a message');
 
         if (appStateRef.current === 'active') {
           showInAppNotification({
@@ -589,37 +749,111 @@ export const AppProvider = ({ children }) => {
       }
     };
 
+    const handleChatUpdated = ({ chatId, lastMessage, unreadCounts, message }) => {
+      if (!chatId) return;
+      const targetChatId = String(chatId);
+      const currentOpenChat = activeConversationRef.current;
+      const isViewingThisChat = Boolean(
+        currentOpenChat && String(currentOpenChat._id) === targetChatId && appStateRef.current === 'active'
+      );
+      const senderId = String(
+        message?.sender?._id || lastMessage?.sender?._id || lastMessage?.sender || ''
+      );
+      const isOwn = Boolean(senderId && senderId === myUserId);
+
+      setChats((prev) => {
+        const exists = prev.some((c) => String(c._id) === targetChatId);
+        if (!exists) {
+          api.getChats().then((res) => {
+            if (res.chats) setChats(res.chats);
+          }).catch(() => {});
+          return prev;
+        }
+        const updated = prev.map((c) => {
+          if (String(c._id) !== targetChatId) return c;
+          const nextUnreadCounts = isViewingThisChat
+            ? { ...(c.unreadCounts || {}), [myUserId]: 0 }
+            : unreadCounts
+            ? { ...unreadCounts }
+            : c.unreadCounts;
+          return {
+            ...c,
+            lastMessage: lastMessage || c.lastMessage,
+            unreadCounts: nextUnreadCounts,
+          };
+        });
+        const target = updated.find((c) => String(c._id) === targetChatId);
+        return target ? [target, ...updated.filter((c) => String(c._id) !== targetChatId)] : updated;
+      });
+
+      if (isViewingThisChat && !isOwn) {
+        api.markChatRead(targetChatId).catch(() => {});
+      }
+    };
+
+    const handleChatRead = ({ chatId, unreadCounts }) => {
+      if (!chatId) return;
+      setChats((prev) =>
+        prev.map((c) =>
+          String(c._id) === String(chatId)
+            ? {
+                ...c,
+                unreadCounts: unreadCounts
+                  ? { ...unreadCounts }
+                  : { ...(c.unreadCounts || {}), [myUserId]: 0 },
+              }
+            : c
+        )
+      );
+    };
+
     const handleChatMessageUpdated = (payload) => {
       const updatedMsg =
         payload?.message && typeof payload.message === 'object'
           ? payload.message
           : payload;
-      const targetChatId =
-        payload?.chatId ||
-        updatedMsg?.chatId ||
-        updatedMsg?.chat?._id ||
-        updatedMsg?.chat;
-      const updatedId = updatedMsg?._id || updatedMsg?.id;
-      if (activeConversationRef.current?._id === targetChatId && updatedId) {
+      const targetChatId = String(
+        payload?.chatId || updatedMsg?.chatId || updatedMsg?.chat?._id || updatedMsg?.chat || ''
+      );
+      const updatedId = String(updatedMsg?._id || updatedMsg?.id || '');
+      if (
+        activeConversationRef.current &&
+        String(activeConversationRef.current._id) === targetChatId &&
+        updatedId
+      ) {
         setChatMessages((prev) =>
-          prev.map((m) =>
-            String(m?._id || m?.id) === String(updatedId) ? updatedMsg : m
-          )
+          prev.map((m) => (String(m?._id || m?.id) === updatedId ? updatedMsg : m))
         );
       }
     };
 
+    const handleChatMessageDeleted = ({ chatId, messageId }) => {
+      if (!messageId) return;
+      if (
+        activeConversationRef.current &&
+        (!chatId || String(activeConversationRef.current._id) === String(chatId))
+      ) {
+        setChatMessages((prev) =>
+          prev.filter((m) => String(m?._id || m?.id) !== String(messageId))
+        );
+      }
+    };
+
+    // Channel message events
     const handleNewChannelMessage = (payload) => {
       const rawMsg =
         payload?.message && typeof payload.message === 'object'
           ? payload.message
           : payload;
-      const targetChannelId =
+      const targetChannelId = String(
         payload?.channelId ||
-        rawMsg?.channelId?._id ||
-        rawMsg?.channelId ||
-        rawMsg?.channel?._id ||
-        rawMsg?.channel;
+          rawMsg?.channelId?.id ||
+          rawMsg?.channelId?._id ||
+          rawMsg?.channelId ||
+          rawMsg?.channel?.id ||
+          rawMsg?.channel?._id ||
+          ''
+      );
       if (!targetChannelId || !rawMsg) return;
 
       const msg = {
@@ -627,25 +861,20 @@ export const AppProvider = ({ children }) => {
         channelId: targetChannelId,
         text: rawMsg.text ?? rawMsg.content ?? rawMsg.body ?? payload?.text ?? '',
         subject: rawMsg.subject ?? rawMsg.title ?? payload?.subject ?? '',
-        createdAt:
-          rawMsg.createdAt ||
-          rawMsg.timestamp ||
-          payload?.createdAt ||
-          new Date().toISOString(),
+        createdAt: rawMsg.createdAt || rawMsg.timestamp || payload?.createdAt || new Date().toISOString(),
       };
 
-      const senderId = msg.sender?._id || msg.sender || msg.user?._id || msg.author?._id;
-      const isOwnMessage = Boolean(
-        senderId && user?._id && String(senderId) === String(user._id)
-      );
+      const senderId = String(msg.sender?._id || msg.sender || msg.user?._id || msg.author?._id || '');
+      const isOwnMessage = Boolean(senderId && senderId === myUserId);
+      const activeChKey = String(getChannelKey(currentChannelRef.current) || '');
       const isViewingThisChannel = Boolean(
         currentTabRef.current === 'teams' &&
-        !activeConversationRef.current &&
-        currentChannelRef.current?._id === targetChannelId &&
-        appStateRef.current === 'active'
+          !activeConversationRef.current &&
+          activeChKey === targetChannelId &&
+          appStateRef.current === 'active'
       );
 
-      if (currentChannelRef.current?._id === targetChannelId) {
+      if (activeChKey === targetChannelId) {
         const parentId = msg.parentMessageId?._id || msg.parentMessageId;
         if (parentId) {
           setChannelMessages((prev) => appendChannelReply(prev, parentId, msg));
@@ -657,20 +886,16 @@ export const AppProvider = ({ children }) => {
               : [...prev, { ...msg, replies: msg.replies || [] }]
           );
         }
+        if (!isOwnMessage && isViewingThisChannel) {
+          api.markChannelRead(targetChannelId).catch(() => {});
+        }
       }
 
       if (!isOwnMessage && !isViewingThisChannel) {
-        setUnreadChannelCounts((prev) => ({
-          ...prev,
-          [targetChannelId]: (Number(prev[targetChannelId]) || 0) + 1,
-        }));
-
         const targetChannel = channelsRef.current.find(
-          (ch) => ch._id === targetChannelId
+          (ch) => String(ch.id) === targetChannelId || String(ch._id) === targetChannelId
         );
-        const channelLabel = targetChannel?.name
-          ? `#${targetChannel.name}`
-          : 'Teams Channel';
+        const channelLabel = targetChannel?.name ? `#${targetChannel.name}` : 'Teams Channel';
         const senderName =
           msg.sender?.name || msg.user?.name || msg.author?.name || 'Team Member';
         const titleText = `${channelLabel} • ${senderName}`;
@@ -700,7 +925,45 @@ export const AppProvider = ({ children }) => {
       }
     };
 
+    const handleChannelUpdated = ({ channelId, unreadCounts }) => {
+      if (!channelId) return;
+      const chKey = String(channelId);
+      const activeChKey = String(getChannelKey(currentChannelRef.current) || '');
+      const isViewingThisChannel = Boolean(
+        currentTabRef.current === 'teams' &&
+          !activeConversationRef.current &&
+          activeChKey === chKey &&
+          appStateRef.current === 'active'
+      );
+
+      setUnreadChannelCounts((prev) => ({
+        ...prev,
+        [chKey]: isViewingThisChannel ? 0 : Number(unreadCounts?.[myUserId] ?? prev[chKey] ?? 0),
+      }));
+    };
+
+    const handleChannelRead = ({ channelId, unreadCounts }) => {
+      if (!channelId) return;
+      const chKey = String(channelId);
+      setUnreadChannelCounts((prev) => ({
+        ...prev,
+        [chKey]: Number(unreadCounts?.[myUserId] ?? 0),
+      }));
+    };
+
+    const handleChannelMessageUpdated = (updatedMsg) => {
+      if (!updatedMsg) return;
+      setChannelMessages((prev) => updateChannelMessageById(prev, updatedMsg));
+    };
+
+    const handleChannelMessageDeleted = ({ messageId, parentMessageId }) => {
+      if (!messageId) return;
+      setChannelMessages((prev) => removeChannelMessageById(prev, messageId, parentMessageId));
+    };
+
+    // Activity notifications (backend uses actor, title, body, link)
     const handleNewActivity = (activity) => {
+      if (!activity) return;
       const incomingId = activity?._id || activity?.id;
       setActivities((prev) =>
         incomingId && prev.some((a) => String(a?._id || a?.id) === String(incomingId))
@@ -709,34 +972,38 @@ export const AppProvider = ({ children }) => {
       );
       setUnreadActivitiesCount((prev) => prev + 1);
 
-      const senderId = activity?.sender?._id || activity?.actor?._id;
-      const isOwn = senderId && String(senderId) === String(user._id);
+      const senderId = String(activity?.actor?._id || activity?.sender?._id || '');
+      const isOwn = Boolean(senderId && senderId === myUserId);
       if (!isOwn) {
-        const senderName =
-          activity?.sender?.name || activity?.actor?.name || 'Activity';
+        const titleText =
+          activity?.title || activity?.actor?.name || activity?.sender?.name || 'Activity';
         const bodyText =
-          activity?.text || activity?.title || 'New notification';
+          activity?.body || activity?.text || 'New notification';
+        const linkApp = activity?.link?.app;
+        const targetId = activity?.link?.targetId;
+
+        const notifPayload = {
+          type: linkApp || (activity?.chatId ? 'chat' : 'activity'),
+          title: titleText,
+          body: bodyText,
+          chatId: activity?.chatId || (linkApp === 'chat' ? targetId : null),
+          channelId: activity?.channelId || (linkApp === 'teams' ? targetId : null),
+          link: activity?.link || null,
+        };
 
         if (appStateRef.current === 'active') {
-          showInAppNotification({
-            type: activity?.chatId ? 'chat' : 'activity',
-            title: senderName,
-            body: bodyText,
-            chatId: activity?.chatId || null,
-          });
+          showInAppNotification(notifPayload);
         }
 
         notificationService.showChatNotification({
-          title: senderName,
+          title: titleText,
           body: bodyText,
-          data: {
-            type: activity?.chatId ? 'chat' : 'activity',
-            chatId: activity?.chatId || null,
-          },
+          data: notifPayload,
         });
       }
     };
 
+    socketService.on('user:presence', handleUserPresence);
     socketService.on('call:incoming', handleIncomingCall);
     socketService.on('call:accepted', handleCallAccepted);
     socketService.on('call:rejected', handleCallRejected);
@@ -744,11 +1011,19 @@ export const AppProvider = ({ children }) => {
     socketService.on('call:busy', handleCallBusy);
     socketService.on('call:signal', handleCallSignal);
     socketService.on('chat:message:new', handleNewChatMessage);
+    socketService.on('chat:updated', handleChatUpdated);
+    socketService.on('chat:read', handleChatRead);
     socketService.on('chat:message:updated', handleChatMessageUpdated);
+    socketService.on('chat:message:deleted', handleChatMessageDeleted);
     socketService.on('message:new', handleNewChannelMessage);
+    socketService.on('message:updated', handleChannelMessageUpdated);
+    socketService.on('message:deleted', handleChannelMessageDeleted);
+    socketService.on('channel:updated', handleChannelUpdated);
+    socketService.on('channel:read', handleChannelRead);
     socketService.on('activity:new', handleNewActivity);
 
     return () => {
+      socketService.off('user:presence', handleUserPresence);
       socketService.off('call:incoming', handleIncomingCall);
       socketService.off('call:accepted', handleCallAccepted);
       socketService.off('call:rejected', handleCallRejected);
@@ -756,11 +1031,18 @@ export const AppProvider = ({ children }) => {
       socketService.off('call:busy', handleCallBusy);
       socketService.off('call:signal', handleCallSignal);
       socketService.off('chat:message:new', handleNewChatMessage);
+      socketService.off('chat:updated', handleChatUpdated);
+      socketService.off('chat:read', handleChatRead);
       socketService.off('chat:message:updated', handleChatMessageUpdated);
+      socketService.off('chat:message:deleted', handleChatMessageDeleted);
       socketService.off('message:new', handleNewChannelMessage);
+      socketService.off('message:updated', handleChannelMessageUpdated);
+      socketService.off('message:deleted', handleChannelMessageDeleted);
+      socketService.off('channel:updated', handleChannelUpdated);
+      socketService.off('channel:read', handleChannelRead);
       socketService.off('activity:new', handleNewActivity);
     };
-  }, [user, activeCall, outgoingCall, currentChannel, showInAppNotification]);
+  }, [user?._id, showInAppNotification]);
 
   // Calling Actions
   const startDirectCall = async (targetUser, callType = 'audio') => {
@@ -876,21 +1158,10 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  const toggleCallMute = (muted) => {
-    webrtcService.setMuted(muted);
-  };
-
-  const toggleCallVideo = (enabled) => {
-    webrtcService.setVideoEnabled(enabled);
-  };
-
-  const toggleCallSpeaker = (speakerOn) => {
-    webrtcService.setCallAudioRouting({ speakerOn });
-  };
-
-  const switchCallCamera = () => {
-    webrtcService.switchCamera();
-  };
+  const toggleCallMute = (muted) => webrtcService.setMuted(muted);
+  const toggleCallVideo = (enabled) => webrtcService.setVideoEnabled(enabled);
+  const toggleCallSpeaker = (speakerOn) => webrtcService.setCallAudioRouting({ speakerOn });
+  const switchCallCamera = () => webrtcService.switchCamera();
 
   // Activity actions
   const markActivityRead = async (activityId) => {
@@ -915,7 +1186,7 @@ export const AppProvider = ({ children }) => {
     }
   };
 
-  // Message actions
+  // Message actions (send, react, edit, delete)
   const sendChatMessage = async (text, attachments = []) => {
     if (!activeConversation || !text.trim()) return;
     const chatId = activeConversation._id;
@@ -930,54 +1201,95 @@ export const AppProvider = ({ children }) => {
         );
         setChats((prev) => {
           const updated = prev.map((c) =>
-            c._id === chatId
+            String(c._id) === String(chatId)
               ? {
-                ...c,
-                lastMessage: res.message,
-                updatedAt: res.message.createdAt || new Date().toISOString(),
-                unreadCounts: {
-                  ...(c.unreadCounts || {}),
-                  ...(user?._id ? { [user._id]: 0 } : {}),
-                },
-              }
+                  ...c,
+                  lastMessage: {
+                    text: res.message.text,
+                    sender: res.message.sender,
+                    timestamp: res.message.createdAt || new Date().toISOString(),
+                  },
+                  updatedAt: res.message.createdAt || new Date().toISOString(),
+                  unreadCounts: {
+                    ...(c.unreadCounts || {}),
+                    ...(user?._id ? { [user._id]: 0 } : {}),
+                  },
+                }
               : c
           );
-          const target = updated.find((c) => c._id === chatId);
-          return target
-            ? [target, ...updated.filter((c) => c._id !== chatId)]
-            : updated;
+          const target = updated.find((c) => String(c._id) === String(chatId));
+          return target ? [target, ...updated.filter((c) => String(c._id) !== String(chatId))] : updated;
         });
       }
     } catch (err) {
       console.warn('[App] Send chat message error:', err.message);
+      Alert.alert('Message Error', err.message || 'Could not send message.');
     }
   };
 
   const toggleChatReaction = async (messageId, emoji) => {
-    if (!activeConversation) return;
+    if (!messageId || !emoji) return;
     try {
-      const res = await api.toggleChatReaction(activeConversation._id, messageId, emoji);
+      const res = await api.toggleReaction(messageId, emoji);
       if (res.message) {
         setChatMessages((prev) =>
-          prev.map((m) => (m._id === messageId ? res.message : m))
+          prev.map((m) => (String(m._id) === String(messageId) ? res.message : m))
         );
+        setChannelMessages((prev) => updateChannelMessageById(prev, res.message));
       }
     } catch (err) {
       console.warn('[App] Reaction error:', err.message);
+      Alert.alert('Reaction Error', err.message || 'Could not update reaction.');
+    }
+  };
+
+  const editMessage = async (messageId, text, subject) => {
+    if (!messageId || !text.trim()) return false;
+    try {
+      const res = await api.editMessage(messageId, text.trim(), subject);
+      if (res.message) {
+        setChatMessages((prev) =>
+          prev.map((m) => (String(m._id) === String(messageId) ? res.message : m))
+        );
+        setChannelMessages((prev) => updateChannelMessageById(prev, res.message));
+        return true;
+      }
+      return false;
+    } catch (err) {
+      console.warn('[App] Edit message error:', err.message);
+      Alert.alert('Edit Failed', err.message || 'Could not edit message.');
+      return false;
+    }
+  };
+
+  const deleteMessage = async (messageId, parentMessageId = null) => {
+    if (!messageId) return false;
+    try {
+      await api.deleteMessage(messageId);
+      setChatMessages((prev) =>
+        prev.filter((m) => String(m?._id || m?.id) !== String(messageId))
+      );
+      setChannelMessages((prev) => removeChannelMessageById(prev, messageId, parentMessageId));
+      return true;
+    } catch (err) {
+      console.warn('[App] Delete message error:', err.message);
+      Alert.alert('Delete Failed', err.message || 'Could not delete message.');
+      return false;
     }
   };
 
   const sendChannelPost = async (content, title = '') => {
     const bodyText = content.trim();
     const subjectText = title.trim();
-    if (!currentChannel || (!bodyText && !subjectText)) return false;
+    const chKey = getChannelKey(currentChannel);
+    if (!chKey || (!bodyText && !subjectText)) return false;
 
     const finalText = bodyText || subjectText;
     const finalSubject = bodyText ? subjectText : '';
 
     try {
       const res = await api.sendMessage({
-        channelId: currentChannel._id,
+        channelId: chKey,
         text: finalText,
         subject: finalSubject,
         content: finalText,
@@ -995,17 +1307,18 @@ export const AppProvider = ({ children }) => {
       return false;
     } catch (err) {
       console.warn('[App] Send channel post error:', err.message);
-      alert(err.message || 'Unable to post announcement');
+      Alert.alert('Post Error', err.message || 'Unable to post announcement');
       return false;
     }
   };
 
   const sendChannelReply = async (parentMessageId, text) => {
     const replyText = text.trim();
-    if (!currentChannel || !parentMessageId || !replyText) return false;
+    const chKey = getChannelKey(currentChannel);
+    if (!chKey || !parentMessageId || !replyText) return false;
     try {
       const res = await api.sendMessage({
-        channelId: currentChannel._id,
+        channelId: chKey,
         parentMessageId,
         text: replyText,
         content: replyText,
@@ -1019,7 +1332,7 @@ export const AppProvider = ({ children }) => {
       return false;
     } catch (err) {
       console.warn('[App] Send channel reply error:', err.message);
-      alert(err.message || 'Unable to post reply');
+      Alert.alert('Reply Error', err.message || 'Unable to post reply');
       return false;
     }
   };
@@ -1032,6 +1345,7 @@ export const AppProvider = ({ children }) => {
         toggleTheme,
         currentTab,
         setCurrentTab,
+        goBackTab,
         activeConversation,
         setActiveConversation,
         currentBrand,
@@ -1052,6 +1366,8 @@ export const AppProvider = ({ children }) => {
         chatMessages,
         sendChatMessage,
         toggleChatReaction,
+        editMessage,
+        deleteMessage,
         openChatById,
         inAppNotification,
         dismissNotification,

@@ -1,13 +1,16 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
+  TouchableWithoutFeedback,
   FlatList,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
+  Alert,
+  BackHandler,
 } from 'react-native';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -22,7 +25,9 @@ import {
   Video,
   Smile,
   Send,
-  MoreVertical,
+  Pencil,
+  Trash2,
+  X,
 } from 'lucide-react-native';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🔥', '👏'];
@@ -35,6 +40,8 @@ export const ConversationScreen = () => {
     chatMessages,
     sendChatMessage,
     toggleChatReaction,
+    editMessage,
+    deleteMessage,
     startDirectCall,
     theme,
     isDark,
@@ -45,8 +52,32 @@ export const ConversationScreen = () => {
   const [mentionFilter, setMentionFilter] = useState('');
   const [showMentions, setShowMentions] = useState(false);
   const [selectedMessageForReaction, setSelectedMessageForReaction] = useState(null);
+  const [editingMessage, setEditingMessage] = useState(null);
 
   const flatListRef = useRef(null);
+
+  // Back button closes reaction toolbar / cancels edit / closes mentions before leaving conversation
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (selectedMessageForReaction) {
+        setSelectedMessageForReaction(null);
+        return true;
+      }
+      if (editingMessage) {
+        setEditingMessage(null);
+        setInputText('');
+        return true;
+      }
+      if (showMentions) {
+        setShowMentions(false);
+        return true;
+      }
+      setActiveConversation(null);
+      return true;
+    });
+    return () => sub.remove();
+  }, [selectedMessageForReaction, editingMessage, showMentions, setActiveConversation]);
 
   const {
     insets,
@@ -90,11 +121,48 @@ export const ConversationScreen = () => {
     setShowMentions(false);
   };
 
-  const handleSend = () => {
-    if (!inputText.trim()) return;
-    sendChatMessage(inputText.trim());
+  const handleSend = async () => {
+    const trimmed = inputText.trim();
+    if (!trimmed) return;
+    if (editingMessage) {
+      const ok = await editMessage(editingMessage._id, trimmed);
+      if (ok) {
+        setEditingMessage(null);
+        setInputText('');
+        setShowMentions(false);
+      }
+      return;
+    }
+    sendChatMessage(trimmed);
     setInputText('');
     setShowMentions(false);
+  };
+
+  const handleStartEdit = (msg) => {
+    setSelectedMessageForReaction(null);
+    setEditingMessage(msg);
+    setInputText(msg.text || msg.content || msg.body || '');
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessage(null);
+    setInputText('');
+  };
+
+  const handleConfirmDelete = (msg) => {
+    setSelectedMessageForReaction(null);
+    Alert.alert(
+      'Delete Message',
+      'Are you sure you want to delete this message?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => deleteMessage(msg._id),
+        },
+      ]
+    );
   };
 
   const handleSelectEmoji = (emoji) => {
@@ -143,10 +211,11 @@ export const ConversationScreen = () => {
 
           <Avatar
             name={title}
-            status={otherUser?.status || 'available'}
+            status={otherUser?.status || (activeConversation.type === 'direct' ? 'offline' : null)}
             size={38}
             fontSize={14}
             bgColor={COLORS.primary}
+            borderColor={theme.surface}
           />
 
           <View style={styles.headerInfo}>
@@ -228,6 +297,7 @@ export const ConversationScreen = () => {
                   )}
 
                   <TouchableOpacity
+                    onPress={() => selectedMessageForReaction && setSelectedMessageForReaction(null)}
                     onLongPress={() => setSelectedMessageForReaction(item)}
                     activeOpacity={0.9}
                     style={[
@@ -252,6 +322,7 @@ export const ConversationScreen = () => {
                         { color: isMe ? 'rgba(255,255,255,0.7)' : theme.textMuted },
                       ]}
                     >
+                      {item.edited ? '(edited) • ' : ''}
                       {new Date(item.createdAt || item.timestamp || Date.now()).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit',
@@ -289,29 +360,67 @@ export const ConversationScreen = () => {
           }}
         />
 
-        {/* Quick Reaction Popup for Selected Message */}
+        {/* Quick Reaction & Message Action Popup with outside-tap dismiss */}
         {selectedMessageForReaction && (
-          <View style={[styles.quickReactionToolbar, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <Text style={[styles.quickReactionTitle, { color: theme.textMuted }]}>
-              React:
+          <TouchableWithoutFeedback onPress={() => setSelectedMessageForReaction(null)}>
+            <View style={styles.reactionOverlay}>
+              <TouchableWithoutFeedback onPress={() => {}}>
+                <View style={[styles.reactionSheet, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                  <View style={styles.quickReactionRow}>
+                    {QUICK_REACTIONS.map((emoji) => (
+                      <TouchableOpacity
+                        key={emoji}
+                        onPress={() => {
+                          toggleChatReaction(selectedMessageForReaction._id, emoji);
+                          setSelectedMessageForReaction(null);
+                        }}
+                        style={styles.quickEmojiBtn}
+                      >
+                        <Text style={styles.quickEmojiText}>{emoji}</Text>
+                      </TouchableOpacity>
+                    ))}
+                    <TouchableOpacity
+                      onPress={() => setShowEmojiPicker(true)}
+                      style={styles.moreEmojiBtn}
+                    >
+                      <Text style={{ fontSize: 16 }}>➕</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {((selectedMessageForReaction.sender?._id || selectedMessageForReaction.sender) === user?._id ||
+                    user?.role === 'admin') && (
+                    <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
+                      <TouchableOpacity
+                        onPress={() => handleStartEdit(selectedMessageForReaction)}
+                        style={styles.msgActionBtn}
+                      >
+                        <Pencil size={15} color={COLORS.primary} />
+                        <Text style={[styles.msgActionText, { color: theme.text }]}>Edit</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => handleConfirmDelete(selectedMessageForReaction)}
+                        style={styles.msgActionBtn}
+                      >
+                        <Trash2 size={15} color="#C4314B" />
+                        <Text style={[styles.msgActionText, { color: '#C4314B' }]}>Delete</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              </TouchableWithoutFeedback>
+            </View>
+          </TouchableWithoutFeedback>
+        )}
+
+        {/* Editing Banner */}
+        {editingMessage && (
+          <View style={[styles.editingBanner, { backgroundColor: theme.surface, borderTopColor: theme.border }]}>
+            <Pencil size={14} color={COLORS.primary} />
+            <Text numberOfLines={1} style={[styles.editingBannerText, { color: theme.text }]}>
+              Editing message
             </Text>
-            {QUICK_REACTIONS.map((emoji) => (
-              <TouchableOpacity
-                key={emoji}
-                onPress={() => {
-                  toggleChatReaction(selectedMessageForReaction._id, emoji);
-                  setSelectedMessageForReaction(null);
-                }}
-                style={styles.quickEmojiBtn}
-              >
-                <Text style={styles.quickEmojiText}>{emoji}</Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity
-              onPress={() => setShowEmojiPicker(true)}
-              style={styles.moreEmojiBtn}
-            >
-              <Text style={{ fontSize: 16 }}>➕</Text>
+            <TouchableOpacity onPress={handleCancelEdit} style={styles.editingCloseBtn}>
+              <X size={16} color={theme.textMuted} />
             </TouchableOpacity>
           </View>
         )}
@@ -507,26 +616,68 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
-  quickReactionToolbar: {
+  reactionOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.22)',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    paddingBottom: 76,
+    paddingHorizontal: 18,
+    zIndex: 50,
+  },
+  reactionSheet: {
+    borderWidth: 1,
+    borderRadius: 20,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 8,
+    width: '100%',
+    maxWidth: 340,
+  },
+  quickReactionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderWidth: 1,
-    borderRadius: 24,
-    marginHorizontal: 20,
-    marginBottom: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 6,
-    elevation: 4,
+    justifyContent: 'space-around',
   },
-  quickReactionTitle: {
+  msgActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+    borderTopWidth: 1,
+    marginTop: 8,
+    paddingTop: 8,
+  },
+  msgActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  msgActionText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  editingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderTopWidth: 1,
+  },
+  editingBannerText: {
+    flex: 1,
     fontSize: 12,
     fontWeight: '600',
+  },
+  editingCloseBtn: {
+    padding: 4,
   },
   quickEmojiBtn: {
     padding: 4,

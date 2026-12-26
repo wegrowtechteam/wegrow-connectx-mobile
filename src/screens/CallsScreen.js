@@ -16,6 +16,10 @@ export const CallsScreen = () => {
   const { users, startDirectCall, theme, isDark } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
 
+  const onlineCount = users.filter(
+    (u) => u.status && u.status !== 'offline'
+  ).length;
+
   const filteredUsers = users.filter((u) =>
     u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     (u.department && u.department.toLowerCase().includes(searchQuery.toLowerCase()))
@@ -47,7 +51,7 @@ export const CallsScreen = () => {
         <PhoneCall size={18} color="#5B5FC7" />
         <View style={styles.bannerInfo}>
           <Text style={[styles.bannerTitle, { color: theme.text }]}>
-            Microsoft Teams Direct Calling
+            Microsoft Teams Direct Calling • {onlineCount} Online
           </Text>
           <Text style={[styles.bannerSubtitle, { color: theme.textSecondary }]}>
             Tap Phone or Video to ring immediately with standard Teams ringtones.
@@ -74,7 +78,7 @@ export const CallsScreen = () => {
           >
             <Avatar
               name={item.name}
-              status={item.status || 'available'}
+              status={item.status || 'offline'}
               size={46}
               fontSize={15}
               bgColor={COLORS.primary}
@@ -92,8 +96,8 @@ export const CallsScreen = () => {
               <Text style={[styles.userDept, { color: theme.textSecondary }]}>
                 {item.title || item.department || item.email}
               </Text>
-              <Text style={[styles.statusText, { color: COLORS.status[item.status] || '#6BB700' }]}>
-                ● {(item.status || 'available').toUpperCase()}
+              <Text style={[styles.statusText, { color: COLORS.status[item.status] || COLORS.status.offline }]}>
+                ● {(item.status || 'offline').toUpperCase()}
               </Text>
             </View>
 

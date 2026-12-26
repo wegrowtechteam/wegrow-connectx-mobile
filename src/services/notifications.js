@@ -89,6 +89,16 @@ class NotificationService {
     }
   }
 
+  async getInitialNotificationData() {
+    if (!Notifications || Platform.OS === 'web') return null;
+    try {
+      const response = await Notifications.getLastNotificationResponseAsync();
+      return response?.notification?.request?.content?.data || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   addTapListener(callback) {
     if (!Notifications || Platform.OS === 'web') {
       return { remove: () => {} };

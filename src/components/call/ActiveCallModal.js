@@ -108,7 +108,7 @@ export const ActiveCallModal = () => {
 
   const getStatusLabel = () => {
     if (callConnectionState === 'no-webrtc') {
-      return 'Install the APK build for live audio/video';
+      return 'Live audio/video requires a dev build (Expo Go mode)';
     }
     if (callConnectionState === 'connected') {
       return isVideoCall ? 'Live Video & Audio Connected' : 'Live Voice Connected';

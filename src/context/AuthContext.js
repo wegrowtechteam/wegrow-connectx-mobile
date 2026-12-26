@@ -112,6 +112,23 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const syncLocalUserStatus = useCallback((status, statusMessage) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const nextStatus = status || prev.status;
+      const nextMessage =
+        statusMessage !== undefined ? statusMessage : prev.statusMessage;
+      if (prev.status === nextStatus && prev.statusMessage === nextMessage) {
+        return prev;
+      }
+      return {
+        ...prev,
+        status: nextStatus,
+        statusMessage: nextMessage,
+      };
+    });
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -126,6 +143,7 @@ export const AuthProvider = ({ children }) => {
         register,
         logout,
         updateStatus,
+        syncLocalUserStatus,
       }}
     >
       {children}

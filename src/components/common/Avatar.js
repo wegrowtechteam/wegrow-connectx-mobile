@@ -10,7 +10,7 @@ const getInitials = (name) => {
 };
 
 const getStatusColor = (status) => {
-  return COLORS.status[status] || COLORS.status.available;
+  return COLORS.status[status] || COLORS.status.offline;
 };
 
 export const Avatar = ({
@@ -20,6 +20,7 @@ export const Avatar = ({
   fontSize = 14,
   showStatus = true,
   bgColor = COLORS.primary,
+  borderColor = '#1E1E1E',
 }) => {
   const statusSize = Math.max(10, Math.floor(size * 0.28));
   const initials = getInitials(name);
@@ -49,6 +50,7 @@ export const Avatar = ({
               height: statusSize,
               borderRadius: statusSize / 2,
               backgroundColor: getStatusColor(status),
+              borderColor,
               right: 0,
               bottom: 0,
             },

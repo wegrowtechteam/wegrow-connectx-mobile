@@ -23,23 +23,23 @@ export const ActivityScreen = () => {
     activities,
     markActivityRead,
     markAllActivitiesRead,
-    setCurrentTab,
-    setActiveConversation,
-    chats,
+    openChatById,
+    openChannelById,
     theme,
     isDark,
   } = useApp();
 
   const handleActivityPress = (activity) => {
     markActivityRead(activity._id);
-    if (activity.chatId) {
-      const targetChat = chats.find((c) => c._id === activity.chatId);
-      if (targetChat) {
-        setActiveConversation(targetChat);
-        setCurrentTab('chat');
-      }
-    } else if (activity.channelId) {
-      setCurrentTab('teams');
+    const linkApp = activity.link?.app;
+    const targetId = activity.link?.targetId;
+
+    if (activity.chatId || (linkApp === 'chat' && targetId)) {
+      openChatById(activity.chatId || targetId);
+    } else if (activity.channelId || (linkApp === 'teams' && targetId)) {
+      const chId = activity.channelId || targetId;
+      const brandGuess = typeof chId === 'string' && chId.includes('-') ? chId.split('-')[0] : null;
+      openChannelById(chId, brandGuess);
     }
   };
 
@@ -85,7 +85,11 @@ export const ActivityScreen = () => {
         }
         contentContainerStyle={styles.listContent}
         renderItem={({ item }) => {
-          const senderName = item.sender?.name || item.actor?.name || 'Someone';
+          const senderName =
+            item.actor?.name || item.sender?.name || 'Someone';
+          const bodyText =
+            item.body || item.text || item.title || 'New notification';
+          const titleText = item.title || senderName;
           const isUnread = !item.isRead;
 
           return (
@@ -118,8 +122,11 @@ export const ActivityScreen = () => {
 
               <View style={styles.cardInfo}>
                 <View style={styles.topMeta}>
-                  <Text style={[styles.senderName, { color: theme.text }]}>
-                    {senderName}
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.senderName, { color: theme.text, flex: 1, marginRight: 8 }]}
+                  >
+                    {titleText}
                   </Text>
                   <Text style={[styles.timeText, { color: theme.textMuted }]}>
                     {new Date(item.createdAt).toLocaleTimeString([], {
@@ -139,7 +146,7 @@ export const ActivityScreen = () => {
                     },
                   ]}
                 >
-                  {item.text || item.title || 'mentioned you in a message'}
+                  {bodyText}
                 </Text>
 
                 {item.type === 'mention' && (

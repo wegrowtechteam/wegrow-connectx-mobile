@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  BackHandler,
   StyleSheet,
 } from 'react-native';
 import { MessageSquare, X } from 'lucide-react-native';
@@ -33,7 +34,9 @@ export const MainApp = () => {
   const {
     currentTab,
     setCurrentTab,
+    goBackTab,
     activeConversation,
+    setActiveConversation,
     inAppNotification,
     dismissNotification,
     openChatById,
@@ -41,6 +44,26 @@ export const MainApp = () => {
     theme,
     isDark,
   } = useApp();
+
+  // Hardware back button handling: close conversation -> previous tab -> root exit
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (activeConversation) {
+        setActiveConversation(null);
+        return true;
+      }
+      if (typeof goBackTab === 'function' && goBackTab()) {
+        return true;
+      }
+      if (currentTab !== 'chat') {
+        setCurrentTab('chat');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [activeConversation, setActiveConversation, goBackTab, currentTab, setCurrentTab]);
 
   const handleNotificationPress = () => {
     const notif = inAppNotification;
