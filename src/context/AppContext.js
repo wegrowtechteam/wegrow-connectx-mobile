@@ -12,25 +12,34 @@ import { getTheme } from '../theme/colors';
 const toggleReactionOptimistic = (msg, emoji, userId, userName = 'You') => {
   const uid = String(userId || '');
   const existingReactions = Array.isArray(msg.reactions) ? msg.reactions : [];
-  const existingIdx = existingReactions.findIndex((r) => r.emoji === emoji);
-  let nextReactions;
+  const alreadyHadSameEmoji = existingReactions.some(
+    (r) =>
+      r.emoji === emoji &&
+      Array.isArray(r.users) &&
+      r.users.some((u) => String(u?._id || u) === uid)
+  );
 
-  if (existingIdx > -1) {
-    const target = existingReactions[existingIdx];
-    const users = Array.isArray(target.users) ? target.users : [];
-    const hasReacted = users.some((u) => String(u?._id || u) === uid);
-    if (hasReacted) {
-      const nextUsers = users.filter((u) => String(u?._id || u) !== uid);
-      nextReactions = nextUsers.length === 0
-        ? existingReactions.filter((r) => r.emoji !== emoji)
-        : existingReactions.map((r) => (r.emoji === emoji ? { ...r, users: nextUsers } : r));
+  // Enforce 1 emoji per user per message: strip user from all previous reactions first
+  let nextReactions = existingReactions
+    .map((r) => ({
+      ...r,
+      users: (Array.isArray(r.users) ? r.users : []).filter(
+        (u) => String(u?._id || u) !== uid
+      ),
+    }))
+    .filter((r) => r.users.length > 0);
+
+  // Add only the latest clicked emoji unless toggling off the exact same one
+  if (!alreadyHadSameEmoji) {
+    const existingIdx = nextReactions.findIndex((r) => r.emoji === emoji);
+    if (existingIdx > -1) {
+      nextReactions[existingIdx] = {
+        ...nextReactions[existingIdx],
+        users: [...nextReactions[existingIdx].users, { _id: uid, name: userName }],
+      };
     } else {
-      nextReactions = existingReactions.map((r) =>
-        r.emoji === emoji ? { ...r, users: [...users, { _id: uid, name: userName }] } : r
-      );
+      nextReactions.push({ emoji, users: [{ _id: uid, name: userName }] });
     }
-  } else {
-    nextReactions = [...existingReactions, { emoji, users: [{ _id: uid, name: userName }] }];
   }
 
   return { ...msg, reactions: nextReactions };
