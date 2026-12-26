@@ -264,7 +264,8 @@ export const ConversationScreen = () => {
           ]}
           onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
           renderItem={({ item }) => {
-            const isMe = item.sender?._id === user?._id || item.sender === user?._id;
+            const isMe = String(item.sender?._id || item.sender || '') === String(user?._id || '');
+            const canModify = isMe || user?.role === 'admin' || user?.isAdmin;
             const senderName = item.sender?.name || 'Colleague';
 
             return (
@@ -297,7 +298,13 @@ export const ConversationScreen = () => {
                   )}
 
                   <TouchableOpacity
-                    onPress={() => selectedMessageForReaction && setSelectedMessageForReaction(null)}
+                    onPress={() => {
+                      if (selectedMessageForReaction) {
+                        setSelectedMessageForReaction(null);
+                      } else {
+                        setSelectedMessageForReaction(item);
+                      }
+                    }}
                     onLongPress={() => setSelectedMessageForReaction(item)}
                     activeOpacity={0.9}
                     style={[
@@ -329,6 +336,40 @@ export const ConversationScreen = () => {
                       })}
                     </Text>
                   </TouchableOpacity>
+
+                  {/* Visible subtle quick actions (React / Edit / Delete) */}
+                  <View
+                    style={[
+                      styles.inlineMsgActions,
+                      isMe ? styles.inlineMsgActionsMe : styles.inlineMsgActionsOther,
+                    ]}
+                  >
+                    <TouchableOpacity
+                      onPress={() => setSelectedMessageForReaction(item)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      style={styles.inlineActionBtn}
+                    >
+                      <Smile size={13} color={theme.textMuted} />
+                    </TouchableOpacity>
+                    {canModify && (
+                      <>
+                        <TouchableOpacity
+                          onPress={() => handleStartEdit(item)}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          style={styles.inlineActionBtn}
+                        >
+                          <Pencil size={13} color={theme.textMuted} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => handleConfirmDelete(item)}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          style={styles.inlineActionBtn}
+                        >
+                          <Trash2 size={13} color="#C4314B" />
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </View>
 
                   {/* Attached Emoji Reactions */}
                   {item.reactions && item.reactions.length > 0 && (
@@ -387,8 +428,8 @@ export const ConversationScreen = () => {
                     </TouchableOpacity>
                   </View>
 
-                  {((selectedMessageForReaction.sender?._id || selectedMessageForReaction.sender) === user?._id ||
-                    user?.role === 'admin') && (
+                  {(String(selectedMessageForReaction.sender?._id || selectedMessageForReaction.sender || '') === String(user?._id || '') ||
+                    user?.role === 'admin' || user?.isAdmin) && (
                     <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
                       <TouchableOpacity
                         onPress={() => handleStartEdit(selectedMessageForReaction)}
@@ -678,6 +719,22 @@ const styles = StyleSheet.create({
   },
   editingCloseBtn: {
     padding: 4,
+  },
+  inlineMsgActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 3,
+    paddingHorizontal: 4,
+  },
+  inlineMsgActionsMe: {
+    justifyContent: 'flex-end',
+  },
+  inlineMsgActionsOther: {
+    justifyContent: 'flex-start',
+  },
+  inlineActionBtn: {
+    padding: 2,
   },
   quickEmojiBtn: {
     padding: 4,

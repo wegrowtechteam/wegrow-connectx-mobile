@@ -9,6 +9,33 @@ import { webrtcService, isWebRTCAvailable } from '../services/webrtc';
 import { useAuth } from './AuthContext';
 import { getTheme } from '../theme/colors';
 
+const toggleReactionOptimistic = (msg, emoji, userId, userName = 'You') => {
+  const uid = String(userId || '');
+  const existingReactions = Array.isArray(msg.reactions) ? msg.reactions : [];
+  const existingIdx = existingReactions.findIndex((r) => r.emoji === emoji);
+  let nextReactions;
+
+  if (existingIdx > -1) {
+    const target = existingReactions[existingIdx];
+    const users = Array.isArray(target.users) ? target.users : [];
+    const hasReacted = users.some((u) => String(u?._id || u) === uid);
+    if (hasReacted) {
+      const nextUsers = users.filter((u) => String(u?._id || u) !== uid);
+      nextReactions = nextUsers.length === 0
+        ? existingReactions.filter((r) => r.emoji !== emoji)
+        : existingReactions.map((r) => (r.emoji === emoji ? { ...r, users: nextUsers } : r));
+    } else {
+      nextReactions = existingReactions.map((r) =>
+        r.emoji === emoji ? { ...r, users: [...users, { _id: uid, name: userName }] } : r
+      );
+    }
+  } else {
+    nextReactions = [...existingReactions, { emoji, users: [{ _id: uid, name: userName }] }];
+  }
+
+  return { ...msg, reactions: nextReactions };
+};
+
 const getChannelKey = (ch) => ch?.id || ch?._id || null;
 
 const appendChannelReply = (messages, parentId, replyMsg) => {
@@ -1229,15 +1256,55 @@ export const AppProvider = ({ children }) => {
 
   const toggleChatReaction = async (messageId, emoji) => {
     if (!messageId || !emoji) return;
+    const activeUser = userRef.current;
+    const uid = activeUser?._id;
+    const uname = activeUser?.name || 'You';
+    const targetId = String(messageId);
+
+    // 1. Optimistic instant UI update (0ms lag)
+    const prevChatMessages = chatMessages;
+    const prevChannelMessages = channelMessages;
+
+    if (uid) {
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          String(m?._id || m?.id) === targetId
+            ? toggleReactionOptimistic(m, emoji, uid, uname)
+            : m
+        )
+      );
+      setChannelMessages((prev) =>
+        prev.map((m) => {
+          if (String(m?._id || m?.id) === targetId) {
+            return toggleReactionOptimistic(m, emoji, uid, uname);
+          }
+          if (Array.isArray(m.replies) && m.replies.some((r) => String(r?._id || r?.id) === targetId)) {
+            return {
+              ...m,
+              replies: m.replies.map((r) =>
+                String(r?._id || r?.id) === targetId
+                  ? toggleReactionOptimistic(r, emoji, uid, uname)
+                  : r
+              ),
+            };
+          }
+          return m;
+        })
+      );
+    }
+
+    // 2. Sync with backend in background; rollback only on failure
     try {
       const res = await api.toggleReaction(messageId, emoji);
       if (res.message) {
         setChatMessages((prev) =>
-          prev.map((m) => (String(m._id) === String(messageId) ? res.message : m))
+          prev.map((m) => (String(m?._id || m?.id) === targetId ? res.message : m))
         );
         setChannelMessages((prev) => updateChannelMessageById(prev, res.message));
       }
     } catch (err) {
+      setChatMessages(prevChatMessages);
+      setChannelMessages(prevChannelMessages);
       console.warn('[App] Reaction error:', err.message);
       Alert.alert('Reaction Error', err.message || 'Could not update reaction.');
     }
@@ -1264,14 +1331,22 @@ export const AppProvider = ({ children }) => {
 
   const deleteMessage = async (messageId, parentMessageId = null) => {
     if (!messageId) return false;
+    const prevChatMessages = chatMessages;
+    const prevChannelMessages = channelMessages;
+
+    // 1. Optimistic instant removal
+    setChatMessages((prev) =>
+      prev.filter((m) => String(m?._id || m?.id) !== String(messageId))
+    );
+    setChannelMessages((prev) => removeChannelMessageById(prev, messageId, parentMessageId));
+
+    // 2. Confirm on backend; rollback on error
     try {
       await api.deleteMessage(messageId);
-      setChatMessages((prev) =>
-        prev.filter((m) => String(m?._id || m?.id) !== String(messageId))
-      );
-      setChannelMessages((prev) => removeChannelMessageById(prev, messageId, parentMessageId));
       return true;
     } catch (err) {
+      setChatMessages(prevChatMessages);
+      setChannelMessages(prevChannelMessages);
       console.warn('[App] Delete message error:', err.message);
       Alert.alert('Delete Failed', err.message || 'Could not delete message.');
       return false;

@@ -56,6 +56,8 @@ export const TeamsScreen = () => {
   const [activeThreadId, setActiveThreadId] = useState(null);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [editingReply, setEditingReply] = useState(null);
+  const [reactingPostId, setReactingPostId] = useState(null);
 
   const getChannelUnread = (ch) => {
     const key = ch?.id || ch?._id;
@@ -92,6 +94,14 @@ export const TeamsScreen = () => {
     if (!activeThreadPost || !replyText.trim() || sendingReply) return;
     setSendingReply(true);
     try {
+      if (editingReply) {
+        const ok = await editMessage(editingReply._id || editingReply.id, replyText.trim());
+        if (ok) {
+          setEditingReply(null);
+          setReplyText('');
+        }
+        return;
+      }
       const ok = await sendChannelReply(
         activeThreadPost._id || activeThreadPost.id,
         replyText.trim()
@@ -103,6 +113,21 @@ export const TeamsScreen = () => {
     } finally {
       setSendingReply(false);
     }
+  };
+
+  const handleDeleteReply = (rep) => {
+    Alert.alert(
+      'Delete Reply',
+      'Delete this thread reply?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => deleteMessage(rep._id || rep.id, activeThreadPost?._id || activeThreadPost?.id),
+        },
+      ]
+    );
   };
 
   const handleSelectBrand = (brandKey) => {
@@ -350,13 +375,13 @@ export const TeamsScreen = () => {
                     {item.edited ? ' • (edited)' : ''}
                   </Text>
                 </View>
-                {((item.sender?._id || item.sender) === user?._id || user?.role === 'admin') && (
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(String(item.sender?._id || item.sender || '') === String(user?._id || '') || user?.role === 'admin' || user?.isAdmin) && (
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
                     <TouchableOpacity onPress={() => handleStartEditPost(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                      <Pencil size={14} color={theme.textMuted} />
+                      <Pencil size={15} color={theme.textMuted} />
                     </TouchableOpacity>
                     <TouchableOpacity onPress={() => handleDeletePost(item)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                      <Trash2 size={14} color="#C4314B" />
+                      <Trash2 size={15} color="#C4314B" />
                     </TouchableOpacity>
                   </View>
                 )}
@@ -432,20 +457,45 @@ export const TeamsScreen = () => {
                   </Text>
                 </TouchableOpacity>
 
-                {item.reactions && item.reactions.length > 0 && (
-                  <View style={styles.reactionsRow}>
-                    {item.reactions.map((r, idx) => (
-                      <TouchableOpacity
-                        key={idx}
-                        onPress={() => toggleChatReaction(item._id || item.id, r.emoji)}
-                        style={[styles.reactionPill, { backgroundColor: theme.reactionBg }]}
-                      >
-                        <Text style={{ fontSize: 11 }}>{r.emoji} {r.users?.length || 1}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => setReactingPostId((prev) => (prev === (item._id || item.id) ? null : (item._id || item.id)))}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Smile size={16} color={theme.textMuted} />
+                  </TouchableOpacity>
+                  {item.reactions && item.reactions.length > 0 && (
+                    <View style={styles.reactionsRow}>
+                      {item.reactions.map((r, idx) => (
+                        <TouchableOpacity
+                          key={idx}
+                          onPress={() => toggleChatReaction(item._id || item.id, r.emoji)}
+                          style={[styles.reactionPill, { backgroundColor: theme.reactionBg }]}
+                        >
+                          <Text style={{ fontSize: 11 }}>{r.emoji} {r.users?.length || 1}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
               </View>
+
+              {reactingPostId === (item._id || item.id) && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 8 }}>
+                  {['👍', '❤️', '😂', '🎉', '🔥', '👏'].map((emoji) => (
+                    <TouchableOpacity
+                      key={emoji}
+                      onPress={() => {
+                        toggleChatReaction(item._id || item.id, emoji);
+                        setReactingPostId(null);
+                      }}
+                      style={{ padding: 4 }}
+                    >
+                      <Text style={{ fontSize: 20 }}>{emoji}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
             </View>
           );
         }}
@@ -678,12 +728,34 @@ export const TeamsScreen = () => {
                           <Text style={[styles.threadReplyAuthor, { color: theme.text }]}>
                             {repAuthor}
                           </Text>
-                          <Text style={[styles.threadReplyTime, { color: theme.textMuted }]}>
-                            {new Date(repTime).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text style={[styles.threadReplyTime, { color: theme.textMuted }]}>
+                              {rep.edited ? '(edited) • ' : ''}
+                              {new Date(repTime).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </Text>
+                            {(String(rep.sender?._id || rep.sender || '') === String(user?._id || '') || user?.role === 'admin' || user?.isAdmin) && (
+                              <>
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    setEditingReply(rep);
+                                    setReplyText(rep.text || rep.content || rep.body || '');
+                                  }}
+                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                >
+                                  <Pencil size={12} color={theme.textMuted} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  onPress={() => handleDeleteReply(rep)}
+                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                >
+                                  <Trash2 size={12} color="#C4314B" />
+                                </TouchableOpacity>
+                              </>
+                            )}
+                          </View>
                         </View>
                         <Text style={[styles.threadReplyText, { color: theme.text }]}>
                           {rep.text || rep.content || rep.body || ''}
@@ -701,6 +773,14 @@ export const TeamsScreen = () => {
             )}
 
             {/* Thread Reply Input */}
+            {editingReply && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 6, backgroundColor: theme.surface, borderTopWidth: 1, borderTopColor: theme.border }}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.primary }}>Editing reply</Text>
+                <TouchableOpacity onPress={() => { setEditingReply(null); setReplyText(''); }}>
+                  <X size={15} color={theme.textMuted} />
+                </TouchableOpacity>
+              </View>
+            )}
             <View
               style={[
                 styles.threadComposer,
