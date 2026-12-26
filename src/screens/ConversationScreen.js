@@ -4,7 +4,8 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  TouchableWithoutFeedback,
+  Pressable,
+  Modal,
   FlatList,
   StyleSheet,
   KeyboardAvoidingView,
@@ -52,7 +53,18 @@ export const ConversationScreen = () => {
   const [mentionFilter, setMentionFilter] = useState('');
   const [showMentions, setShowMentions] = useState(false);
   const [selectedMessageForReaction, setSelectedMessageForReaction] = useState(null);
+  const [showActionPopup, setShowActionPopup] = useState(false);
   const [editingMessage, setEditingMessage] = useState(null);
+
+  const openMessagePopup = (msg) => {
+    setSelectedMessageForReaction(msg);
+    setShowActionPopup(true);
+  };
+
+  const closeMessagePopup = () => {
+    setShowActionPopup(false);
+    setSelectedMessageForReaction(null);
+  };
 
   const flatListRef = useRef(null);
 
@@ -60,8 +72,8 @@ export const ConversationScreen = () => {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (selectedMessageForReaction) {
-        setSelectedMessageForReaction(null);
+      if (showActionPopup) {
+        closeMessagePopup();
         return true;
       }
       if (editingMessage) {
@@ -77,7 +89,7 @@ export const ConversationScreen = () => {
       return true;
     });
     return () => sub.remove();
-  }, [selectedMessageForReaction, editingMessage, showMentions, setActiveConversation]);
+  }, [showActionPopup, editingMessage, showMentions, setActiveConversation]);
 
   const {
     insets,
@@ -139,7 +151,7 @@ export const ConversationScreen = () => {
   };
 
   const handleStartEdit = (msg) => {
-    setSelectedMessageForReaction(null);
+    closeMessagePopup();
     setEditingMessage(msg);
     setInputText(msg.text || msg.content || msg.body || '');
   };
@@ -150,7 +162,7 @@ export const ConversationScreen = () => {
   };
 
   const handleConfirmDelete = (msg) => {
-    setSelectedMessageForReaction(null);
+    closeMessagePopup();
     Alert.alert(
       'Delete Message',
       'Are you sure you want to delete this message?',
@@ -297,7 +309,7 @@ export const ConversationScreen = () => {
                   )}
 
                   <TouchableOpacity
-                    onLongPress={() => setSelectedMessageForReaction(item)}
+                    onLongPress={() => openMessagePopup(item)}
                     delayLongPress={250}
                     activeOpacity={0.9}
                     style={[
@@ -360,57 +372,71 @@ export const ConversationScreen = () => {
           }}
         />
 
-        {/* Quick Reaction & Message Action Popup with outside-tap dismiss */}
-        {selectedMessageForReaction && (
-          <TouchableWithoutFeedback onPress={() => setSelectedMessageForReaction(null)}>
-            <View style={styles.reactionOverlay}>
-              <TouchableWithoutFeedback onPress={() => {}}>
-                <View style={[styles.reactionSheet, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                  <View style={styles.quickReactionRow}>
-                    {QUICK_REACTIONS.map((emoji) => (
-                      <TouchableOpacity
-                        key={emoji}
-                        onPress={() => {
-                          toggleChatReaction(selectedMessageForReaction._id, emoji);
-                          setSelectedMessageForReaction(null);
-                        }}
-                        style={styles.quickEmojiBtn}
-                      >
-                        <Text style={styles.quickEmojiText}>{emoji}</Text>
-                      </TouchableOpacity>
-                    ))}
+        {/* Quick Reaction & Message Action Popup Modal (tap ANY blank area to close) */}
+        <Modal
+          visible={showActionPopup && Boolean(selectedMessageForReaction)}
+          transparent
+          animationType="fade"
+          statusBarTranslucent
+          onRequestClose={closeMessagePopup}
+        >
+          <View style={styles.reactionOverlay}>
+            {/* Full-screen blank-space press target behind the popup card */}
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={closeMessagePopup}
+            />
+
+            {selectedMessageForReaction && (
+              <View style={[styles.reactionSheet, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                <View style={styles.quickReactionRow}>
+                  {QUICK_REACTIONS.map((emoji) => (
                     <TouchableOpacity
-                      onPress={() => setShowEmojiPicker(true)}
-                      style={styles.moreEmojiBtn}
+                      key={emoji}
+                      onPress={() => {
+                        const targetId = selectedMessageForReaction._id;
+                        closeMessagePopup();
+                        toggleChatReaction(targetId, emoji);
+                      }}
+                      style={styles.quickEmojiBtn}
                     >
-                      <Text style={{ fontSize: 16 }}>➕</Text>
+                      <Text style={styles.quickEmojiText}>{emoji}</Text>
+                    </TouchableOpacity>
+                  ))}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setShowActionPopup(false);
+                      setShowEmojiPicker(true);
+                    }}
+                    style={styles.moreEmojiBtn}
+                  >
+                    <Text style={{ fontSize: 16 }}>➕</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {(String(selectedMessageForReaction.sender?._id || selectedMessageForReaction.sender || '') === String(user?._id || '') ||
+                  user?.role === 'admin' || user?.isAdmin) && (
+                  <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
+                    <TouchableOpacity
+                      onPress={() => handleStartEdit(selectedMessageForReaction)}
+                      style={styles.msgActionBtn}
+                    >
+                      <Pencil size={15} color={COLORS.primary} />
+                      <Text style={[styles.msgActionText, { color: theme.text }]}>Edit</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => handleConfirmDelete(selectedMessageForReaction)}
+                      style={styles.msgActionBtn}
+                    >
+                      <Trash2 size={15} color="#C4314B" />
+                      <Text style={[styles.msgActionText, { color: '#C4314B' }]}>Delete</Text>
                     </TouchableOpacity>
                   </View>
-
-                  {(String(selectedMessageForReaction.sender?._id || selectedMessageForReaction.sender || '') === String(user?._id || '') ||
-                    user?.role === 'admin' || user?.isAdmin) && (
-                    <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
-                      <TouchableOpacity
-                        onPress={() => handleStartEdit(selectedMessageForReaction)}
-                        style={styles.msgActionBtn}
-                      >
-                        <Pencil size={15} color={COLORS.primary} />
-                        <Text style={[styles.msgActionText, { color: theme.text }]}>Edit</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => handleConfirmDelete(selectedMessageForReaction)}
-                        style={styles.msgActionBtn}
-                      >
-                        <Trash2 size={15} color="#C4314B" />
-                        <Text style={[styles.msgActionText, { color: '#C4314B' }]}>Delete</Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
-                </View>
-              </TouchableWithoutFeedback>
-            </View>
-          </TouchableWithoutFeedback>
-        )}
+                )}
+              </View>
+            )}
+          </View>
+        </Modal>
 
         {/* Editing Banner */}
         {editingMessage && (
@@ -449,7 +475,10 @@ export const ConversationScreen = () => {
         >
           {/* Emoji Toggle */}
           <TouchableOpacity
-            onPress={() => setShowEmojiPicker(true)}
+            onPress={() => {
+              closeMessagePopup();
+              setShowEmojiPicker(true);
+            }}
             style={styles.composerIconBtn}
             activeOpacity={0.7}
           >
@@ -489,7 +518,10 @@ export const ConversationScreen = () => {
         {/* Full Emoji Picker Modal */}
         <EmojiPickerModal
           visible={showEmojiPicker}
-          onClose={() => setShowEmojiPicker(false)}
+          onClose={() => {
+            setShowEmojiPicker(false);
+            setSelectedMessageForReaction(null);
+          }}
           onSelectEmoji={handleSelectEmoji}
         />
       </KeyboardAvoidingView>
@@ -617,13 +649,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   reactionOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.22)',
-    justifyContent: 'flex-end',
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+    justifyContent: 'center',
     alignItems: 'center',
-    paddingBottom: 76,
-    paddingHorizontal: 18,
-    zIndex: 50,
+    paddingHorizontal: 22,
   },
   reactionSheet: {
     borderWidth: 1,
