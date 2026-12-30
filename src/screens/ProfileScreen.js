@@ -70,7 +70,7 @@ export const ProfileScreen = () => {
   };
 
   const handleSaveStatusMsg = () => {
-    updateStatus(user?.status || 'available', statusMsg);
+    updateStatus(user?.status || 'offline', statusMsg);
     Alert.alert('Updated', 'Status message updated!');
   };
 
@@ -91,7 +91,7 @@ export const ProfileScreen = () => {
       <View style={[styles.profileCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Avatar
           name={user?.name || 'User'}
-          status={user?.status || 'available'}
+          status={user?.status || 'offline'}
           size={74}
           fontSize={26}
           bgColor={COLORS.primary}
@@ -149,7 +149,7 @@ export const ProfileScreen = () => {
         </Text>
         <View style={styles.statusGrid}>
           {STATUS_LIST.map((s) => {
-            const isCurrent = (user?.status || 'available') === s.id;
+            const isCurrent = (user?.status || 'offline') === s.id;
 
             return (
               <TouchableOpacity

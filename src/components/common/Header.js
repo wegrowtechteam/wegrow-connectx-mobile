@@ -91,7 +91,7 @@ export const Header = () => {
         >
           <Avatar
             name={user?.name || 'User'}
-            status={user?.status || 'available'}
+            status={user?.status || 'offline'}
             size={34}
             fontSize={12}
             bgColor={COLORS.primary}

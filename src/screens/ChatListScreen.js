@@ -50,7 +50,7 @@ export const ChatListScreen = () => {
       return {
         name: other?.name || 'Direct Chat',
         avatarUser: other,
-        status: other?.status || 'available',
+        status: other?.status || 'offline',
         title: other?.title || other?.department,
       };
     }
@@ -125,7 +125,7 @@ export const ChatListScreen = () => {
                   >
                     <Avatar
                       name={u.name}
-                      status={u.status || 'available'}
+                      status={u.status || 'offline'}
                       size={42}
                       fontSize={14}
                     />
