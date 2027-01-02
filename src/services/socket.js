@@ -5,12 +5,26 @@ class SocketService {
   constructor() {
     this.socket = null;
     this.userId = null;
+    this.manualStatus = null;
+    this.manualStatusMessage = undefined;
+    this._reassertTimer = null;
     this.listeners = new Map();
     this.joinedChats = new Set();
     this.joinedChannels = new Set();
   }
 
-  async connect(userId) {
+  setManualPresence(status, statusMessage) {
+    if (status) {
+      this.manualStatus = status;
+      this.manualStatusMessage = statusMessage;
+    }
+  }
+
+  async connect(userId, manualStatus = null, manualStatusMessage = undefined) {
+    if (manualStatus) {
+      this.manualStatus = manualStatus;
+      this.manualStatusMessage = manualStatusMessage;
+    }
     if (this.socket && this.userId === userId) {
       if (this.socket.disconnected) {
         this.socket.connect();
@@ -33,6 +47,23 @@ class SocketService {
       console.log('[Socket] Connected to', socketHost, 'ID:', this.socket.id);
       if (this.userId) {
         this.socket.emit('auth:register', { userId: this.userId });
+        if (this.manualStatus) {
+          this.socket.emit('status:change', {
+            userId: this.userId,
+            status: this.manualStatus,
+            statusMessage: this.manualStatusMessage,
+          });
+          if (this._reassertTimer) clearTimeout(this._reassertTimer);
+          this._reassertTimer = setTimeout(() => {
+            if (this.socket && this.socket.connected && this.userId && this.manualStatus) {
+              this.socket.emit('status:change', {
+                userId: this.userId,
+                status: this.manualStatus,
+                statusMessage: this.manualStatusMessage,
+              });
+            }
+          }, 400);
+        }
       }
       for (const chatId of this.joinedChats) {
         this.socket.emit('chat:join', { chatId });
@@ -55,11 +86,17 @@ class SocketService {
   disconnect() {
     this.joinedChats.clear();
     this.joinedChannels.clear();
+    if (this._reassertTimer) {
+      clearTimeout(this._reassertTimer);
+      this._reassertTimer = null;
+    }
     if (this.socket) {
       this.socket.disconnect();
       this.socket = null;
       this.userId = null;
     }
+    this.manualStatus = null;
+    this.manualStatusMessage = undefined;
   }
 
   joinChannel(channelId) {
@@ -103,6 +140,10 @@ class SocketService {
   }
 
   changeStatus(userId, status, statusMessage) {
+    if (status) {
+      this.manualStatus = status;
+      this.manualStatusMessage = statusMessage;
+    }
     if (this.socket) this.socket.emit('status:change', { userId, status, statusMessage });
   }
 

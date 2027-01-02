@@ -44,6 +44,7 @@ export const TeamsScreen = () => {
     toggleChatReaction,
     editMessage,
     deleteMessage,
+    deleteMessageForMe,
     theme,
     isDark,
   } = useApp();
@@ -118,11 +119,15 @@ export const TeamsScreen = () => {
   const handleDeleteReply = (rep) => {
     Alert.alert(
       'Delete Reply',
-      'Delete this thread reply?',
+      'Choose how to delete this reply.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete',
+          text: 'Delete for me',
+          onPress: () => deleteMessageForMe(rep._id || rep.id, activeThreadPost?._id || activeThreadPost?.id),
+        },
+        {
+          text: 'Delete for everyone',
           style: 'destructive',
           onPress: () => deleteMessage(rep._id || rep.id, activeThreadPost?._id || activeThreadPost?.id),
         },
@@ -176,11 +181,15 @@ export const TeamsScreen = () => {
   const handleDeletePost = (post) => {
     Alert.alert(
       'Delete Post',
-      'Delete this post and all its replies?',
+      'Choose how to delete this post.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete',
+          text: 'Delete for me',
+          onPress: () => deleteMessageForMe(post._id || post.id),
+        },
+        {
+          text: 'Delete for everyone',
           style: 'destructive',
           onPress: () => deleteMessage(post._id || post.id),
         },

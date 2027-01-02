@@ -43,6 +43,7 @@ export const ConversationScreen = () => {
     toggleChatReaction,
     editMessage,
     deleteMessage,
+    deleteMessageForMe,
     startDirectCall,
     theme,
     isDark,
@@ -161,19 +162,42 @@ export const ConversationScreen = () => {
     setInputText('');
   };
 
+  const canModifyMessage = (msg) => {
+    if (!msg) return false;
+    return (
+      String(msg.sender?._id || msg.sender || '') === String(user?._id || '') ||
+      user?.role === 'admin' ||
+      Boolean(user?.isAdmin)
+    );
+  };
+
   const handleConfirmDelete = (msg) => {
+    if (!msg) return;
+    const targetId = msg._id || msg.id;
+    const allowEveryone = canModifyMessage(msg);
     closeMessagePopup();
+
+    const buttons = [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete for me',
+        onPress: () => deleteMessageForMe(targetId),
+      },
+    ];
+    if (allowEveryone) {
+      buttons.push({
+        text: 'Delete for everyone',
+        style: 'destructive',
+        onPress: () => deleteMessage(targetId),
+      });
+    }
+
     Alert.alert(
       'Delete Message',
-      'Are you sure you want to delete this message?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => deleteMessage(msg._id),
-        },
-      ]
+      allowEveryone
+        ? 'Choose whether to hide this message only for you or delete it for everyone.'
+        : 'This message will be removed only from your device.',
+      buttons
     );
   };
 
@@ -414,9 +438,8 @@ export const ConversationScreen = () => {
                   </TouchableOpacity>
                 </View>
 
-                {(String(selectedMessageForReaction.sender?._id || selectedMessageForReaction.sender || '') === String(user?._id || '') ||
-                  user?.role === 'admin' || user?.isAdmin) && (
-                  <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
+                <View style={[styles.msgActionsRow, { borderTopColor: theme.border }]}>
+                  {canModifyMessage(selectedMessageForReaction) && (
                     <TouchableOpacity
                       onPress={() => handleStartEdit(selectedMessageForReaction)}
                       style={styles.msgActionBtn}
@@ -424,15 +447,15 @@ export const ConversationScreen = () => {
                       <Pencil size={15} color={COLORS.primary} />
                       <Text style={[styles.msgActionText, { color: theme.text }]}>Edit</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => handleConfirmDelete(selectedMessageForReaction)}
-                      style={styles.msgActionBtn}
-                    >
-                      <Trash2 size={15} color="#C4314B" />
-                      <Text style={[styles.msgActionText, { color: '#C4314B' }]}>Delete</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
+                  )}
+                  <TouchableOpacity
+                    onPress={() => handleConfirmDelete(selectedMessageForReaction)}
+                    style={styles.msgActionBtn}
+                  >
+                    <Trash2 size={15} color="#C4314B" />
+                    <Text style={[styles.msgActionText, { color: '#C4314B' }]}>Delete</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             )}
           </View>

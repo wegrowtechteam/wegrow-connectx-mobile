@@ -118,9 +118,26 @@ const removeChannelMessageById = (messages, messageId, parentMessageId = null) =
 
 const AppContext = createContext(null);
 const STORAGE_KEY_THEME = '@connectx_theme';
+const getHiddenMsgsKey = (userId) => `@connectx_hidden_msgs_${String(userId)}`;
+
+const filterHiddenChannelMessages = (messages, hiddenSet) => {
+  if (!hiddenSet || hiddenSet.size === 0 || !Array.isArray(messages)) return messages;
+  return messages
+    .filter((m) => !hiddenSet.has(String(m?._id || m?.id || '')))
+    .map((m) =>
+      Array.isArray(m.replies)
+        ? {
+            ...m,
+            replies: m.replies.filter(
+              (r) => !hiddenSet.has(String(r?._id || r?.id || ''))
+            ),
+          }
+        : m
+    );
+};
 
 export const AppProvider = ({ children }) => {
-  const { user, syncLocalUserStatus } = useAuth();
+  const { user, manualPresence, syncLocalUserStatus } = useAuth();
 
   // Navigation + History stack for Android back button
   const [currentTab, setCurrentTabState] = useState('chat'); // 'activity' | 'chat' | 'teams' | 'calls' | 'profile'
@@ -191,8 +208,28 @@ export const AppProvider = ({ children }) => {
   const activeCallRef = useRef(null);
   const appStateRef = useRef(AppState.currentState);
   const userRef = useRef(user);
+  const manualPresenceRef = useRef(manualPresence);
   const syncLocalUserStatusRef = useRef(syncLocalUserStatus);
   const initialNotifHandledRef = useRef(false);
+  const hiddenMessageIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    if (!user?._id) {
+      hiddenMessageIdsRef.current = new Set();
+      return;
+    }
+    let cancelled = false;
+    AsyncStorage.getItem(getHiddenMsgsKey(user._id))
+      .then((raw) => {
+        if (cancelled) return;
+        const parsed = raw ? JSON.parse(raw) : [];
+        hiddenMessageIdsRef.current = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+      })
+      .catch(() => {
+        if (!cancelled) hiddenMessageIdsRef.current = new Set();
+      });
+    return () => { cancelled = true; };
+  }, [user?._id]);
 
   useEffect(() => { activeConversationRef.current = activeConversation; }, [activeConversation]);
   useEffect(() => { outgoingCallRef.current = outgoingCall; }, [outgoingCall]);
@@ -203,6 +240,7 @@ export const AppProvider = ({ children }) => {
   useEffect(() => { channelsRef.current = channels; }, [channels]);
   useEffect(() => { chatsRef.current = chats; }, [chats]);
   useEffect(() => { userRef.current = user; }, [user]);
+  useEffect(() => { manualPresenceRef.current = manualPresence; }, [manualPresence]);
   useEffect(() => { syncLocalUserStatusRef.current = syncLocalUserStatus; }, [syncLocalUserStatus]);
 
   // Clear timers on unmount
@@ -300,7 +338,7 @@ export const AppProvider = ({ children }) => {
       try {
         const res = await api.getChannelMessages(chKey);
         if (res.messages) {
-          setChannelMessages(res.messages);
+          setChannelMessages(filterHiddenChannelMessages(res.messages, hiddenMessageIdsRef.current));
         }
       } catch (err) {
         console.warn('[App] Channel messages error:', err.message);
@@ -518,7 +556,12 @@ export const AppProvider = ({ children }) => {
       try {
         const res = await api.getChatMessages(chatId);
         if (res.messages) {
-          setChatMessages(res.messages);
+          const hidden = hiddenMessageIdsRef.current;
+          setChatMessages(
+            hidden.size > 0
+              ? res.messages.filter((m) => !hidden.has(String(m?._id || m?.id || '')))
+              : res.messages
+          );
         }
       } catch (err) {
         console.warn('[App] Chat messages error:', err.message);
@@ -545,6 +588,13 @@ export const AppProvider = ({ children }) => {
       if (!userId) return;
       const uid = String(userId);
       if (uid === myUserId) {
+        const locked = manualPresenceRef.current;
+        if (locked?.status && status && status !== locked.status) {
+          // Never let server auto-online overwrite user's manual presence choice
+          socketService.changeStatus(myUserId, locked.status, locked.statusMessage);
+          syncLocalUserStatusRef.current?.(locked.status, locked.statusMessage);
+          return;
+        }
         syncLocalUserStatusRef.current?.(status, statusMessage);
         return;
       }
@@ -863,14 +913,23 @@ export const AppProvider = ({ children }) => {
       }
     };
 
-    const handleChatMessageDeleted = ({ chatId, messageId }) => {
+    const handleChatMessageDeleted = ({ chatId, messageId, lastMessage }) => {
       if (!messageId) return;
+      const targetId = String(messageId);
       if (
         activeConversationRef.current &&
         (!chatId || String(activeConversationRef.current._id) === String(chatId))
       ) {
         setChatMessages((prev) =>
-          prev.filter((m) => String(m?._id || m?.id) !== String(messageId))
+          prev.filter((m) => String(m?._id || m?.id) !== targetId)
+        );
+      }
+      if (chatId && lastMessage !== undefined) {
+        const targetChatId = String(chatId);
+        setChats((prev) =>
+          prev.map((c) =>
+            String(c._id) === targetChatId ? { ...c, lastMessage } : c
+          )
         );
       }
     };
@@ -1263,6 +1322,36 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+const stripOtherReactionsForUser = (msg, keepEmoji, userId) => {
+  if (!msg || !userId || !Array.isArray(msg.reactions)) return msg;
+  const uid = String(userId);
+  const nextReactions = msg.reactions
+    .map((r) => {
+      if (r.emoji === keepEmoji) return r;
+      return {
+        ...r,
+        users: (Array.isArray(r.users) ? r.users : []).filter(
+          (u) => String(u?._id || u) !== uid
+        ),
+      };
+    })
+    .filter((r) => Array.isArray(r.users) && r.users.length > 0);
+  return { ...msg, reactions: nextReactions };
+};
+
+const getOtherEmojisForUser = (msg, keepEmoji, userId) => {
+  if (!msg || !userId || !Array.isArray(msg.reactions)) return [];
+  const uid = String(userId);
+  return msg.reactions
+    .filter(
+      (r) =>
+        r.emoji !== keepEmoji &&
+        Array.isArray(r.users) &&
+        r.users.some((u) => String(u?._id || u) === uid)
+    )
+    .map((r) => r.emoji);
+};
+
   const toggleChatReaction = async (messageId, emoji) => {
     if (!messageId || !emoji) return;
     const activeUser = userRef.current;
@@ -1270,7 +1359,7 @@ export const AppProvider = ({ children }) => {
     const uname = activeUser?.name || 'You';
     const targetId = String(messageId);
 
-    // 1. Optimistic instant UI update (0ms lag)
+    // 1. Optimistic instant UI update (0ms lag, strictly 1 latest emoji per user)
     const prevChatMessages = chatMessages;
     const prevChannelMessages = channelMessages;
 
@@ -1302,14 +1391,40 @@ export const AppProvider = ({ children }) => {
       );
     }
 
-    // 2. Sync with backend in background; rollback only on failure
+    // 2. Sync with backend; if old server still kept previous emoji(s) for this user, toggle them off so DB + receiver also show ONLY the final emoji
     try {
-      const res = await api.toggleReaction(messageId, emoji);
-      if (res.message) {
+      let res = await api.toggleReaction(messageId, emoji);
+      let serverMsg = res.message;
+
+      if (serverMsg && uid) {
+        const staleEmojis = getOtherEmojisForUser(serverMsg, emoji, uid);
+        if (staleEmojis.length > 0) {
+          // Immediately hide stale emojis locally so there is zero flash
+          const cleanPreview = stripOtherReactionsForUser(serverMsg, emoji, uid);
+          setChatMessages((prev) =>
+            prev.map((m) => (String(m?._id || m?.id) === targetId ? cleanPreview : m))
+          );
+          setChannelMessages((prev) => updateChannelMessageById(prev, cleanPreview));
+
+          for (const oldEmoji of staleEmojis) {
+            try {
+              const cleanupRes = await api.toggleReaction(messageId, oldEmoji);
+              if (cleanupRes?.message) {
+                serverMsg = cleanupRes.message;
+              }
+            } catch (cleanupErr) {
+              console.warn('[App] Old reaction cleanup error:', cleanupErr.message);
+            }
+          }
+        }
+        serverMsg = stripOtherReactionsForUser(serverMsg, emoji, uid);
+      }
+
+      if (serverMsg) {
         setChatMessages((prev) =>
-          prev.map((m) => (String(m?._id || m?.id) === targetId ? res.message : m))
+          prev.map((m) => (String(m?._id || m?.id) === targetId ? serverMsg : m))
         );
-        setChannelMessages((prev) => updateChannelMessageById(prev, res.message));
+        setChannelMessages((prev) => updateChannelMessageById(prev, serverMsg));
       }
     } catch (err) {
       setChatMessages(prevChatMessages);
@@ -1338,6 +1453,28 @@ export const AppProvider = ({ children }) => {
     }
   };
 
+  const deleteMessageForMe = async (messageId, parentMessageId = null) => {
+    if (!messageId) return false;
+    const idStr = String(messageId);
+    hiddenMessageIdsRef.current.add(idStr);
+    const uid = userRef.current?._id;
+    if (uid) {
+      try {
+        await AsyncStorage.setItem(
+          getHiddenMsgsKey(uid),
+          JSON.stringify(Array.from(hiddenMessageIdsRef.current).slice(-500))
+        );
+      } catch (e) {
+        console.warn('[App] Hide message storage error:', e.message);
+      }
+    }
+    setChatMessages((prev) =>
+      prev.filter((m) => String(m?._id || m?.id) !== idStr)
+    );
+    setChannelMessages((prev) => removeChannelMessageById(prev, messageId, parentMessageId));
+    return true;
+  };
+
   const deleteMessage = async (messageId, parentMessageId = null) => {
     if (!messageId) return false;
     const prevChatMessages = chatMessages;
@@ -1349,7 +1486,7 @@ export const AppProvider = ({ children }) => {
     );
     setChannelMessages((prev) => removeChannelMessageById(prev, messageId, parentMessageId));
 
-    // 2. Confirm on backend; rollback on error
+    // 2. Confirm on backend (deletes for everyone); rollback on error
     try {
       await api.deleteMessage(messageId);
       return true;
@@ -1452,6 +1589,7 @@ export const AppProvider = ({ children }) => {
         toggleChatReaction,
         editMessage,
         deleteMessage,
+        deleteMessageForMe,
         openChatById,
         inAppNotification,
         dismissNotification,
